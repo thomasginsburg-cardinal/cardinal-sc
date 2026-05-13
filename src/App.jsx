@@ -371,14 +371,7 @@ function LoginScreen({ users, teams, onLogin }) {
           SIGN IN →
         </button>
 
-        <div style={{ marginTop:20, padding:"12px 14px", background:"#F8F9FA",
-          border:"1px solid #E8ECF0", borderRadius:10, fontSize:12, color:C.muted, lineHeight:1.8 }}>
-          <strong style={{ color:C.text }}>Demo PINs —</strong><br/>
-          Admin: <code style={pill}>0000</code>&nbsp;
-          U6: <code style={pill}>1111</code> <code style={pill}>2222</code> <code style={pill}>3333</code>&nbsp;
-          U8: <code style={pill}>4444</code> <code style={pill}>5555</code>&nbsp;
-          U10: <code style={pill}>7777</code> <code style={pill}>8888</code>
-        </div>
+
       </div>
     </div>
   );
@@ -390,9 +383,10 @@ const pill = { background:"#E8ECF0", padding:"1px 6px", borderRadius:4, fontFami
 ═══════════════════════════════════════════════════════════ */
 function AdminDashboard(props) {
   const { onLogout, teams, fields, games, practices, leagues,
-          upTeams, upGames, upPractices } = props;
+          upTeams, upGames, upPractices, users, upUsers, user } = props;
   const [tab, setTab] = useState("teams");
   const [activeLeagueId, setActiveLeagueId] = useState(leagues[0]?.id || "");
+  const [pinModal, setPinModal] = useState(false);
 
   const effectiveId  = activeLeagueId || leagues[0]?.id || "";
   const activeLeague = leagues.find(l => l.id === effectiveId) || leagues[0] || null;
@@ -490,13 +484,25 @@ function AdminDashboard(props) {
           ))}
         </div>
 
-        <div style={{ padding:"12px 10px" }}>
+        <div style={{ padding:"12px 10px", display:"flex", flexDirection:"column", gap:6 }}>
+          <button onClick={() => setPinModal(true)} style={{ width:"100%", padding:"9px",
+            background:"rgba(232,180,0,0.15)", color:C.gold, border:"1px solid rgba(232,180,0,0.3)",
+            borderRadius:8, fontSize:13, cursor:"pointer", fontWeight:600 }}>
+            🔑 Change PIN
+          </button>
           <button onClick={onLogout} style={{ width:"100%", padding:"9px", background:"rgba(255,255,255,0.06)",
             color:"rgba(255,255,255,0.5)", border:"none", borderRadius:8, fontSize:13, cursor:"pointer" }}>
             ← Sign Out
           </button>
         </div>
       </div>
+
+      {/* ─ Change PIN Modal ─ */}
+      {pinModal && (
+        <ChangePinModal
+          user={user} users={users} upUsers={upUsers}
+          onClose={() => setPinModal(false)} />
+      )}
 
       {/* ─ Content ─ */}
       <div style={{ flex:1, overflow:"auto", padding:28 }}>
@@ -637,6 +643,57 @@ function TeamForm({ initial, ageGroups, onSave, onClose }) {
       </div>
       {!valid && <div style={{ fontSize:12, color:C.muted, textAlign:"center" }}>Fill in all fields and a PIN of at least 4 digits</div>}
     </div>
+  );
+}
+
+/* ═══════════════════════════════════════════════════════════
+   CHANGE PIN MODAL
+═══════════════════════════════════════════════════════════ */
+function ChangePinModal({ user, users, upUsers, onClose }) {
+  const [current, setCurrent] = useState("");
+  const [newPin,  setNewPin]  = useState("");
+  const [confirm, setConfirm] = useState("");
+  const [err,     setErr]     = useState("");
+  const [success, setSuccess] = useState(false);
+
+  const handleSave = async () => {
+    setErr("");
+    const admin = users.find(u => u.id === user.id);
+    if (!admin) { setErr("Admin user not found."); return; }
+    if (admin.pin !== current) { setErr("Current PIN is incorrect."); return; }
+    if (newPin.length < 4) { setErr("New PIN must be at least 4 digits."); return; }
+    if (newPin !== confirm) { setErr("New PINs don't match."); return; }
+    await upUsers(users.map(u => u.id === user.id ? { ...u, pin: newPin } : u));
+    setSuccess(true);
+    setTimeout(onClose, 1500);
+  };
+
+  return (
+    <Modal title="Change Admin PIN" onClose={onClose}>
+      {success ? (
+        <div style={{ textAlign:"center", padding:"24px 0" }}>
+          <div style={{ fontSize:36, marginBottom:12 }}>✅</div>
+          <div style={{ fontFamily:"Oswald,sans-serif", fontSize:18, color:C.success }}>PIN UPDATED!</div>
+        </div>
+      ) : (
+        <div style={{ display:"flex", flexDirection:"column", gap:14 }}>
+          <FInput label="Current PIN" type="password" value={current}
+            onChange={e => setCurrent(e.target.value)} placeholder="••••" />
+          <FInput label="New PIN (4+ digits)" type="password" value={newPin}
+            onChange={e => setNewPin(e.target.value)} placeholder="••••" />
+          <FInput label="Confirm New PIN" type="password" value={confirm}
+            onChange={e => setConfirm(e.target.value)} placeholder="••••" />
+          {err && (
+            <div style={{ padding:"10px 12px", background:"#FEF2F2", border:"1px solid #FCA5A5",
+              borderRadius:8, fontSize:12, color:C.danger }}>{err}</div>
+          )}
+          <div style={{ display:"flex", gap:10, marginTop:4 }}>
+            <Btn onClick={handleSave} full disabled={!current || !newPin || !confirm}>Save New PIN</Btn>
+            <Btn onClick={onClose} outline>Cancel</Btn>
+          </div>
+        </div>
+      )}
+    </Modal>
   );
 }
 
@@ -1000,11 +1057,11 @@ function ScheduleGenerator({ teams, fields, games, upGames, onDone, activeLeague
   const leagueAGs = activeLeague?.ageGroups || AGE_GROUPS;
   const fmtMap    = getFormatMap(activeLeague);
 
-  const [ageGroup,   setAgeGroup]   = useState(leagueAGs[0] || "U6");
-  const [startDate,  setStartDate]  = useState("");
-  const [endDate,    setEndDate]    = useState("");
-  const [numRounds,  setNumRounds]  = useState(1);
-  const [days,       setDays]       = useState([6]);
+  const [ageGroup,      setAgeGroup]      = useState(leagueAGs[0] || "U6");
+  const [startDate,     setStartDate]     = useState("");
+  const [endDate,       setEndDate]       = useState("");
+  const [gamesPerTeam,  setGamesPerTeam]  = useState(8);
+  const [days,          setDays]          = useState([6]);
   const [slots,      setSlots]      = useState(["9:00 AM","10:30 AM","12:00 PM"]);
   const [newSlot,    setNewSlot]    = useState("");
   const [preview,    setPreview]    = useState(null);
@@ -1034,16 +1091,22 @@ function ScheduleGenerator({ teams, fields, games, upGames, onDone, activeLeague
     }
 
     const baseRounds = roundRobin(groupTeams);
+    // Build exactly gamesPerTeam rounds, cycling passes and flipping home/away each pass
     const allRounds = [];
-    for (let pass = 0; pass < numRounds; pass++) {
-      if (pass % 2 === 0) allRounds.push(...baseRounds);
-      else allRounds.push(...baseRounds.map(r => r.map(([h,a]) => [a,h])));
+    let pass = 0;
+    while (allRounds.length < gamesPerTeam) {
+      const remaining = gamesPerTeam - allRounds.length;
+      const slice = baseRounds.slice(0, remaining);
+      if (pass % 2 === 0) allRounds.push(...slice);
+      else allRounds.push(...slice.map(r => r.map(([h,a]) => [a,h])));
+      pass++;
+      if (!baseRounds.length) break;
     }
 
     const dates = gameDates(startDate, endDate, days);
     if (!dates.length) { setErr("No valid game dates in selected range for chosen day(s)."); return; }
-    if (dates.length < allRounds.length) {
-      setErr(`⚠️ Only ${dates.length} game dates available but ${allRounds.length} rounds needed. Some rounds won't be scheduled.`);
+    if (dates.length < gamesPerTeam) {
+      setErr(`⚠️ Only ${dates.length} game dates available but ${gamesPerTeam} games/team needed. Add more dates or reduce games per team.`);
     }
 
     const newGames = [];
@@ -1072,10 +1135,8 @@ function ScheduleGenerator({ teams, fields, games, upGames, onDone, activeLeague
   };
 
   const toggleDay = d => setDays(p => p.includes(d) ? p.filter(x=>x!==d) : [...p,d]);
-  const baseRoundCount = roundRobin(groupTeams).length;
-  const totalRounds    = baseRoundCount * numRounds;
   const totalGames     = groupTeams.length > 1
-    ? (groupTeams.length % 2 === 0 ? groupTeams.length/2 : Math.floor(groupTeams.length/2)) * totalRounds
+    ? (groupTeams.length % 2 === 0 ? groupTeams.length/2 : Math.floor(groupTeams.length/2)) * gamesPerTeam
     : 0;
 
   return (
@@ -1097,25 +1158,22 @@ function ScheduleGenerator({ teams, fields, games, upGames, onDone, activeLeague
           </div>
           <div style={{ fontSize:12, color:C.muted, marginBottom:18, padding:"8px 10px",
             background:C.bg, borderRadius:8 }}>
-            {groupTeams.length} teams · {format} format ·&nbsp;
-            {baseRoundCount} rounds/pass · {totalGames} total games
+            {groupTeams.length} teams · {format} format · {totalGames} total games
           </div>
 
           <div style={{ marginBottom:16 }}>
-            <SectionLabel>NUMBER OF ROUNDS</SectionLabel>
-            <div style={{ display:"flex", gap:8, marginTop:8 }}>
-              {[1,2,3,4].map(n => (
-                <button key={n} onClick={() => { setNumRounds(n); setPreview(null); }} style={{
-                  flex:1, padding:"9px", border:`1px solid ${numRounds===n?C.red:C.border}`,
-                  background:numRounds===n?C.red:C.white, color:numRounds===n?C.white:C.sub,
+            <SectionLabel>GAMES PER TEAM THIS SEASON</SectionLabel>
+            <div style={{ display:"flex", gap:6, marginTop:8, flexWrap:"wrap" }}>
+              {[6,7,8,9,10].map(n => (
+                <button key={n} onClick={() => { setGamesPerTeam(n); setPreview(null); }} style={{
+                  flex:1, padding:"9px", border:`1px solid ${gamesPerTeam===n?C.red:C.border}`,
+                  background:gamesPerTeam===n?C.red:C.white, color:gamesPerTeam===n?C.white:C.sub,
                   borderRadius:8, fontSize:14, fontWeight:700, cursor:"pointer"
                 }}>{n}</button>
               ))}
             </div>
             <div style={{ fontSize:11, color:C.muted, marginTop:6 }}>
-              {numRounds===1?"Each team plays every other team once.":
-               numRounds===2?"Double round-robin — home/away swapped in 2nd pass.":
-               `${numRounds} passes · ${totalRounds} total rounds needed.`}
+              Each team plays {gamesPerTeam} games · {totalGames} games total across all teams
             </div>
           </div>
 
@@ -1201,7 +1259,7 @@ function ScheduleGenerator({ teams, fields, games, upGames, onDone, activeLeague
               <div style={{ display:"flex", justifyContent:"space-between", alignItems:"center", marginBottom:14 }}>
                 <div>
                   <div style={{ fontFamily:"Oswald,sans-serif", fontSize:20, color:C.navy }}>
-                    {ageGroup} PREVIEW — {preview.length} GAMES · {numRounds} ROUND{numRounds>1?"S":""}
+                    {ageGroup} PREVIEW — {preview.length} GAMES · {gamesPerTeam} GAMES/TEAM
                   </div>
                   <div style={{ fontSize:13, color:C.muted, marginTop:2 }}>
                     {new Set(preview.map(g=>g.date)).size} game days · {fields.filter(f=>f.types.includes(format)).length} compatible fields
