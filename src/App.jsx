@@ -61,8 +61,8 @@ const mapRequest = {
   }),
 };
 const mapField = {
-  toRow:   f => ({ id:f.id, name:f.name, location:f.location, address:f.address??null, types:f.types??[], is_gym:f.isGym??false }),
-  fromRow: r => ({ id:r.id, name:r.name, location:r.location, address:r.address??"", types:r.types??[], isGym:r.is_gym??false }),
+  toRow:   f => ({ id:f.id, name:f.name, location:f.location, address:f.address??null, types:f.types??[], is_gym:f.isGym??false, practice_capacity:f.practiceCapacity??2 }),
+  fromRow: r => ({ id:r.id, name:r.name, location:r.location, address:r.address??"", types:r.types??[], isGym:r.is_gym??false, practiceCapacity:r.practice_capacity??2 }),
 };
 const mapGame = {
   toRow: g => ({
@@ -83,8 +83,8 @@ const mapGame = {
   }),
 };
 const mapBlocked = {
-  toRow:   b => ({ id:b.id, field_id:b.fieldId, date:b.date, type:b.type, start_time:b.startTime||null, end_time:b.endTime||null, reason:b.reason||null }),
-  fromRow: r => ({ id:r.id, fieldId:r.field_id, date:r.date, type:r.type, startTime:r.start_time??"", endTime:r.end_time??"", reason:r.reason??"" }),
+  toRow:   b => ({ id:b.id, field_id:b.fieldId, date:b.date, type:b.type, start_time:b.startTime||null, end_time:b.endTime||null, reason:b.reason||null, event_type:b.eventType||null }),
+  fromRow: r => ({ id:r.id, fieldId:r.field_id, date:r.date, type:r.type, startTime:r.start_time??"", endTime:r.end_time??"", reason:r.reason??"", eventType:r.event_type??"" }),
 };
 const mapPractice = {
   toRow: p => ({
@@ -147,12 +147,32 @@ function timeToMin(t) {
   if (p === "AM" && h === 12) h = 0;
   return h * 60 + min;
 }
+function minToTime(m) {
+  const h = Math.floor(m/60), mn = m%60, period = h>=12?"PM":"AM";
+  const disp = h>12?h-12:h===0?12:h;
+  return `${disp}:${String(mn).padStart(2,"0")} ${period}`;
+}
 function practiceOverlapsBlock(practiceTime, block) {
   if (block.type === "full" || !block.startTime) return true;
   const ps = timeToMin(practiceTime), pe = ps + 60;
   const bs = timeToMin(block.startTime), be = timeToMin(block.endTime);
   return ps < be && pe > bs;
 }
+
+/* ─── CSC FIELDS ──────────────────────────────────────────── */
+const CSC_FIELDS = [
+  { name:"MCMINN 9v9",                       location:"McMinn Park",            types:["9v9"],          practiceCapacity:2 },
+  { name:"MCMINN 4V4",                        location:"McMinn Park",            types:["4v4"],          practiceCapacity:2 },
+  { name:"Lake Elementary 7v7 North",         location:"Lake Elementary School", types:["7v7"],          practiceCapacity:2 },
+  { name:"Lake Elementary 7v7 South",         location:"Lake Elementary School", types:["7v7"],          practiceCapacity:2 },
+  { name:"RIDGE 11v11",                       location:"Ridge Road Park",        types:["11v11"],        practiceCapacity:2 },
+  { name:"Lake Catholic HS (Turf Field)",     location:"Lake Catholic HS",       types:["9v9","11v11"],  practiceCapacity:2 },
+  { name:"MENTOR HIGH SCHOOL (Turf Field)",   location:"Mentor High School",     types:["9v9","11v11"],  practiceCapacity:2 },
+  { name:"SHORE 9V9",                         location:"Shore Cultural Centre",  types:["9v9"],          practiceCapacity:2 },
+  { name:"SHORE 7V7 (Field 1)",               location:"Shore Cultural Centre",  types:["7v7"],          practiceCapacity:2 },
+  { name:"SHORE 7V7 (Field 2)",               location:"Shore Cultural Centre",  types:["7v7"],          practiceCapacity:2 },
+  { name:"SHORE 4v4",                         location:"Shore Cultural Centre",  types:["4v4"],          practiceCapacity:2 },
+];
 
 /* ─── ROUND-ROBIN ALGORITHM ───────────────────────────────── */
 function roundRobin(teams) {
@@ -757,10 +777,12 @@ function ChangePinModal({ user, users, upUsers, onClose }) {
    FIELDS MANAGER
 ═══════════════════════════════════════════════════════════ */
 function FieldsManager({ fields, blocked, games, upFields, upBlocked, activeLeague }) {
-  const [modal,    setModal]    = useState(null);
-  const [blockFor, setBlockFor] = useState(null);
-  const [blockV,   setBlockV]   = useState({ date:"", type:"full", startTime:"", endTime:"", reason:"" });
-  const [viewDate, setViewDate] = useState(new Date().toISOString().split("T")[0]);
+  const [modal,     setModal]    = useState(null);
+  const [blockFor,  setBlockFor] = useState(null);
+  const [blockV,    setBlockV]   = useState({ date:"", type:"full", startTime:"", endTime:"", reason:"" });
+  const [viewDate,  setViewDate] = useState(new Date().toISOString().split("T")[0]);
+  const [importing, setImporting] = useState(false);
+  const importRef = React.useRef();
 
   const handleSave = async (f) => {
     await upFields(f.id ? fields.map(x => x.id===f.id ? f : x) : [...fields, {...f, id:uid()}]);
@@ -778,8 +800,36 @@ function FieldsManager({ fields, blocked, games, upFields, upBlocked, activeLeag
     setBlockV({ date:"", type:"full", startTime:"", endTime:"", reason:"" });
   };
   const unblock = async (id) => await upBlocked(blocked.filter(b => b.id !== id));
-
   const setB = k => e => setBlockV(p => ({...p, [k]:e.target.value}));
+
+  const handleImport = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setImporting(true);
+    try {
+      const data = JSON.parse(await file.text());
+      if (!data.fields || !data.blocked) throw new Error("Invalid format — expected {fields, blocked}");
+      const existingNames = new Set(fields.map(f => f.name.toLowerCase().trim()));
+      const newFields = data.fields
+        .filter(f => !existingNames.has(f.name.toLowerCase().trim()))
+        .map(f => ({...f, id:uid()}));
+      const mergedFields = [...fields, ...newFields];
+      const nameToId = {};
+      mergedFields.forEach(f => { nameToId[f.name.toLowerCase().trim()] = f.id; });
+      const existingKeys = new Set(blocked.map(b => `${b.fieldId}|${b.date}|${b.startTime}|${b.reason}`));
+      const newBlocked = data.blocked
+        .map(b => ({...b, id:uid(), type:"window", fieldId: nameToId[b.fieldName?.toLowerCase().trim()] || b.fieldId }))
+        .filter(b => b.fieldId && !existingKeys.has(`${b.fieldId}|${b.date}|${b.startTime}|${b.reason}`));
+      await upFields(mergedFields);
+      await upBlocked([...blocked, ...newBlocked]);
+      alert(`✅ Imported ${newFields.length} new fields and ${newBlocked.length} schedule entries.`);
+    } catch (err) {
+      alert("❌ Import failed: " + err.message);
+    } finally {
+      setImporting(false);
+      e.target.value = "";
+    }
+  };
 
   const fmtBlock = (b) => {
     const d = new Date(b.date+"T12:00:00").toLocaleDateString("en-US",{weekday:"short",month:"short",day:"numeric"});
@@ -787,10 +837,33 @@ function FieldsManager({ fields, blocked, games, upFields, upBlocked, activeLeag
     return `${d} · All Day`;
   };
 
+  // Capacity-aware status for the selected date
+  const getSlotStatus = (field) => {
+    const cap = field.practiceCapacity ?? 2;
+    const dayBlocks = blocked.filter(b => b.fieldId===field.id && b.date===viewDate);
+    if (dayBlocks.some(b => b.type==="full" || !b.startTime))
+      return { label:"🚫 Blocked", color:C.danger };
+    const hasGame = dayBlocks.some(b => b.eventType==="game" || b.eventType==="unavailable")
+      || games.some(g => g.fieldId===field.id && g.date===viewDate);
+    if (hasGame) return { label:"⚽ Game", color:C.warn };
+    const pracUsed = dayBlocks.filter(b => b.eventType==="practice").length;
+    if (pracUsed === 0) return { label:"✅ Open", color:C.success };
+    if (pracUsed < cap) return { label:`⚡ ${pracUsed}/${cap} slots`, color:"#8B5CF6" };
+    return { label:`⚠️ ${pracUsed}/${cap} full`, color:C.warn };
+  };
+
   return (
     <div>
       <PageHeader title="Fields" subtitle={`${fields.length} fields configured across all locations`}
-        action={<Btn onClick={() => setModal({})}>＋ Add Field</Btn>} />
+        action={
+          <div style={{ display:"flex", gap:8 }}>
+            <input ref={importRef} type="file" accept=".json" onChange={handleImport} style={{ display:"none" }} />
+            <Btn onClick={() => importRef.current?.click()} outline disabled={importing}>
+              {importing ? "Importing…" : "📥 Import Schedule"}
+            </Btn>
+            <Btn onClick={() => setModal({})}>＋ Add Field</Btn>
+          </div>
+        } />
 
       <div style={{ display:"flex", alignItems:"center", gap:12, marginBottom:20,
         background:C.white, padding:"14px 18px", borderRadius:10, border:`1px solid ${C.border}` }}>
@@ -801,24 +874,24 @@ function FieldsManager({ fields, blocked, games, upFields, upBlocked, activeLeag
         <span style={{ fontSize:13, color:C.muted }}>
           {new Date(viewDate+"T12:00:00").toLocaleDateString("en-US",{weekday:"long",month:"long",day:"numeric"})}
         </span>
+        <div style={{ marginLeft:"auto", display:"flex", gap:12, fontSize:12, color:C.muted }}>
+          {[["✅","Open"],["⚡","Partial"],["⚠️","Full"],["🚫","Blocked"]].map(([e,l]) => (
+            <span key={l}>{e} {l}</span>
+          ))}
+        </div>
       </div>
 
       <div style={{ display:"grid", gridTemplateColumns:"repeat(auto-fill,minmax(290px,1fr))", gap:14 }}>
         {fields.map(field => {
-          const dayBlocks  = blocked.filter(b => b.fieldId===field.id && b.date===viewDate);
-          const isBlocked  = dayBlocks.some(b => b.type==="full" || !b.startTime);
-          const dayGames   = games.filter(g => g.fieldId===field.id && g.date===viewDate);
-          const allBlocks  = blocked.filter(b => b.fieldId===field.id)
+          const cap       = field.practiceCapacity ?? 2;
+          const slot      = getSlotStatus(field);
+          const allBlocks = blocked.filter(b => b.fieldId===field.id)
             .sort((a,b) => a.date.localeCompare(b.date));
-          const statusColor = isBlocked ? C.danger : (dayGames.length||dayBlocks.length) ? C.warn : C.success;
-          const statusLabel = isBlocked ? "🚫 Blocked"
-            : dayBlocks.length ? `⚠️ ${dayBlocks.length} window${dayBlocks.length>1?"s":""}`
-            : dayGames.length ? `⚠️ ${dayGames.length} Game${dayGames.length>1?"s":""}` : "✅ Available";
 
           return (
             <div key={field.id} style={{ background:C.white, borderRadius:12, border:`1px solid ${C.border}`,
               overflow:"hidden", boxShadow:"0 1px 4px rgba(0,0,0,0.05)" }}>
-              <div style={{ padding:"14px 16px", borderBottom:`3px solid ${statusColor}` }}>
+              <div style={{ padding:"14px 16px", borderBottom:`3px solid ${slot.color}` }}>
                 <div style={{ display:"flex", justifyContent:"space-between", alignItems:"flex-start" }}>
                   <div>
                     <div style={{ fontWeight:700, fontSize:14, color:C.text }}>{field.name}</div>
@@ -841,52 +914,37 @@ function FieldsManager({ fields, blocked, games, upFields, upBlocked, activeLeag
                     <span key={t} style={{ fontSize:11, padding:"2px 7px", borderRadius:10,
                       background:"#EEF2FF", color:"#4F46E5", fontWeight:600 }}>{t}</span>
                   ))}
+                  <span style={{ fontSize:10, padding:"2px 6px", borderRadius:10,
+                    background:"#F3F4F6", color:C.sub, fontWeight:600 }}>
+                    {cap === 1 ? "1 practice slot" : `${cap} practice slots`}
+                  </span>
                   <span style={{ marginLeft:"auto", fontSize:11, padding:"3px 9px", borderRadius:10,
-                    background:`${statusColor}18`, color:statusColor, fontWeight:700 }}>{statusLabel}</span>
+                    background:`${slot.color}18`, color:slot.color, fontWeight:700 }}>{slot.label}</span>
                 </div>
               </div>
-
-              {dayGames.length > 0 && (
-                <div style={{ padding:"10px 16px", background:"#FFFBEB", borderBottom:`1px solid ${C.border}` }}>
-                  {dayGames.map(g => (
-                    <div key={g.id} style={{ fontSize:12, color:C.sub, padding:"3px 0" }}>
-                      {g.time} — <strong>{g.homeTeamName}</strong> vs {g.awayTeamName}
-                      <span style={{ marginLeft:6, background:C.red, color:"#fff",
-                        fontSize:10, padding:"1px 6px", borderRadius:8 }}>{g.ageGroup}</span>
-                    </div>
-                  ))}
-                </div>
-              )}
-
-              {dayBlocks.length > 0 && !isBlocked && (
-                <div style={{ padding:"10px 16px", background:"#FFF1F2", borderBottom:`1px solid ${C.border}` }}>
-                  {dayBlocks.map(b => (
-                    <div key={b.id} style={{ fontSize:12, color:C.danger, padding:"2px 0" }}>
-                      🚫 {b.startTime}–{b.endTime}{b.reason ? ` · ${b.reason}` : ""}
-                    </div>
-                  ))}
-                </div>
-              )}
 
               <div style={{ padding:"10px 16px" }}>
                 {allBlocks.length > 0 && (
                   <div style={{ marginBottom:8 }}>
                     <div style={{ fontSize:11, fontWeight:700, color:C.muted, letterSpacing:0.5, marginBottom:6 }}>
-                      BLOCKED SLOTS
+                      SCHEDULE ({allBlocks.length})
                     </div>
-                    {allBlocks.slice(0,4).map(b => (
-                      <div key={b.id} style={{ display:"flex", justifyContent:"space-between",
-                        alignItems:"flex-start", fontSize:12, color:C.text, padding:"3px 0",
-                        borderBottom:`1px solid ${C.border}` }}>
-                        <div>
-                          <div style={{ fontWeight:500 }}>{fmtBlock(b)}</div>
-                          {b.reason && <div style={{ fontSize:11, color:C.muted }}>{b.reason}</div>}
+                    {allBlocks.slice(0,4).map(b => {
+                      const tc = b.eventType==="game"?C.warn:b.eventType==="practice"?C.success:C.danger;
+                      const te = b.eventType==="game"?"⚽":b.eventType==="practice"?"🏃":"🚫";
+                      return (
+                        <div key={b.id} style={{ display:"flex", justifyContent:"space-between",
+                          alignItems:"flex-start", fontSize:12, color:C.text, padding:"3px 0",
+                          borderBottom:`1px solid ${C.border}` }}>
+                          <div>
+                            <div style={{ fontWeight:500 }}>{te} {fmtBlock(b)}</div>
+                            {b.reason && <div style={{ fontSize:11, color:C.muted }}>{b.reason}</div>}
+                          </div>
+                          <button onClick={() => unblock(b.id)} style={{ color:C.danger, background:"none",
+                            border:"none", cursor:"pointer", fontSize:11, flexShrink:0, marginLeft:8 }}>✕</button>
                         </div>
-                        <button onClick={() => unblock(b.id)} style={{
-                          color:C.danger, background:"none", border:"none", cursor:"pointer",
-                          fontSize:11, flexShrink:0, marginLeft:8 }}>✕</button>
-                      </div>
-                    ))}
+                      );
+                    })}
                     {allBlocks.length > 4 && (
                       <div style={{ fontSize:11, color:C.muted, padding:"3px 0" }}>+{allBlocks.length-4} more…</div>
                     )}
@@ -921,8 +979,7 @@ function FieldsManager({ fields, blocked, games, upFields, upBlocked, activeLeag
                 {[["full","🚫 Full Day"],["window","⏱ Time Window"]].map(([val,lbl]) => (
                   <button key={val} onClick={() => setBlockV(p=>({...p,type:val}))} style={{
                     flex:1, padding:"9px", border:`1px solid ${blockV.type===val?C.danger:C.border}`,
-                    background:blockV.type===val?C.danger:C.white,
-                    color:blockV.type===val?C.white:C.sub,
+                    background:blockV.type===val?C.danger:C.white, color:blockV.type===val?C.white:C.sub,
                     borderRadius:8, fontSize:13, fontWeight:600, cursor:"pointer"
                   }}>{lbl}</button>
                 ))}
@@ -938,10 +995,10 @@ function FieldsManager({ fields, blocked, games, upFields, upBlocked, activeLeag
             )}
             <FInput label="Reason (optional)" type="text" value={blockV.reason}
               onChange={setB("reason")} placeholder="e.g. Travel team practice, Tournament, Maintenance" />
-            <div style={{ padding:"10px 12px", background:"#FFF8F0",
-              border:"1px solid #FED7AA", borderRadius:8, fontSize:12, color:"#92400E" }}>
+            <div style={{ padding:"10px 12px", background:"#FFF8F0", border:"1px solid #FED7AA",
+              borderRadius:8, fontSize:12, color:"#92400E" }}>
               💡 <strong>Full Day</strong> blocks the entire field for all uses.
-              <strong> Time Window</strong> blocks a specific window — coaches will see a warning if their practice overlaps it.
+              <strong> Time Window</strong> blocks a specific window — coaches will see a warning if their request overlaps it.
             </div>
             <div style={{ display:"flex", gap:10 }}>
               <Btn onClick={handleBlock} full>Save Block</Btn>
@@ -960,34 +1017,54 @@ function FieldForm({ initial, onSave, onClose, activeLeague }) {
   const [v, setV] = useState({
     name:"", location:"", address:"",
     types: isFutsal ? ["gym"] : ["4v4","7v7"], isGym: isFutsal,
+    practiceCapacity: 2,
     ...initial
   });
   const set = k => e => setV(p => ({...p, [k]:e.target.value}));
   const toggleType = t => setV(p => ({...p, types:p.types.includes(t) ? p.types.filter(x=>x!==t) : [...p.types,t]}));
   return (
     <div style={{ display:"flex", flexDirection:"column", gap:14 }}>
-      <FInput label="Venue Name"     value={v.name}     onChange={set("name")}     placeholder={isFutsal ? "e.g. Mentor Fieldhouse" : "e.g. Cardinal Field A"} />
+      <FInput label="Venue Name"      value={v.name}     onChange={set("name")}     placeholder={isFutsal ? "e.g. Mentor Fieldhouse" : "e.g. Cardinal Field A"} />
       <FInput label="FACILITY / PARK" value={v.location} onChange={set("location")} placeholder={isFutsal ? "e.g. Mentor Indoor Sports" : "e.g. Mentor Sports Park"} />
-      <FInput label="STREET ADDRESS" value={v.address}  onChange={set("address")}  placeholder="e.g. 1234 Mentor Ave, Mentor, OH 44060" />
+      <FInput label="STREET ADDRESS"  value={v.address}  onChange={set("address")}  placeholder="e.g. 1234 Mentor Ave, Mentor, OH 44060" />
       {isFutsal ? (
         <div style={{ padding:"10px 14px", background:"#EEF2FF", border:"1px solid #C7D2FE",
           borderRadius:8, fontSize:13, color:"#4338CA" }}>
           🏟️ <strong>Gym / Indoor Venue</strong> — no field format required for Futsal
         </div>
       ) : (
-        <div>
-          <Label>SUPPORTED FORMATS</Label>
-          <div style={{ display:"flex", gap:8, marginTop:8 }}>
-            {ALL_TYPES.map(t => (
-              <button key={t} onClick={() => toggleType(t)} style={{
-                flex:1, padding:"8px", border:`1px solid ${v.types.includes(t)?C.red:C.border}`,
-                background:v.types.includes(t)?C.red:C.white,
-                color:v.types.includes(t)?C.white:C.sub,
-                borderRadius:8, fontSize:12, fontWeight:600, cursor:"pointer"
-              }}>{t}</button>
-            ))}
+        <>
+          <div>
+            <Label>SUPPORTED FORMATS</Label>
+            <div style={{ display:"flex", gap:8, marginTop:8 }}>
+              {ALL_TYPES.map(t => (
+                <button key={t} onClick={() => toggleType(t)} style={{
+                  flex:1, padding:"8px", border:`1px solid ${v.types.includes(t)?C.red:C.border}`,
+                  background:v.types.includes(t)?C.red:C.white,
+                  color:v.types.includes(t)?C.white:C.sub,
+                  borderRadius:8, fontSize:12, fontWeight:600, cursor:"pointer"
+                }}>{t}</button>
+              ))}
+            </div>
           </div>
-        </div>
+          <div>
+            <Label>PRACTICE SLOTS (teams sharing the field simultaneously)</Label>
+            <div style={{ display:"flex", gap:8, marginTop:8 }}>
+              {[1,2].map(n => (
+                <button key={n} onClick={() => setV(p=>({...p,practiceCapacity:n}))} style={{
+                  flex:1, padding:"9px",
+                  border:`1px solid ${v.practiceCapacity===n?"#8B5CF6":C.border}`,
+                  background:v.practiceCapacity===n?"#8B5CF6":C.white,
+                  color:v.practiceCapacity===n?C.white:C.sub,
+                  borderRadius:8, fontSize:13, fontWeight:600, cursor:"pointer"
+                }}>{n === 1 ? "1 — Exclusive" : "2 — Split field"}</button>
+              ))}
+            </div>
+            <div style={{ fontSize:11, color:C.muted, marginTop:6 }}>
+              Most outdoor fields fit 2 teams practicing simultaneously on opposite halves.
+            </div>
+          </div>
+        </>
       )}
       <div style={{ display:"flex", gap:10, marginTop:6 }}>
         <Btn onClick={() => v.name && v.location && onSave({...v, types: isFutsal ? ["gym"] : v.types})} full>Save Venue</Btn>
@@ -996,6 +1073,7 @@ function FieldForm({ initial, onSave, onClose, activeLeague }) {
     </div>
   );
 }
+
 
 /* ═══════════════════════════════════════════════════════════
    SCHEDULE VIEWER
@@ -1542,16 +1620,24 @@ function FieldCalendarView({ fields, blocked, games, practices = [] }) {
       </div>
       <div style={{ display:"grid", gridTemplateColumns:"repeat(auto-fill,minmax(260px,1fr))", gap:12 }}>
         {fields.map(field => {
+          const cap        = field.practiceCapacity ?? 2;
           const fBlocks    = dayBlocked.filter(b => b.fieldId===field.id);
           const isFullDay  = fBlocks.some(b => b.type==="full" || !b.startTime);
-          const fWindows   = fBlocks.filter(b => b.type==="window" && b.startTime);
+          const gameBlocks = fBlocks.filter(b => (b.eventType==="game"||b.eventType==="unavailable") && b.type==="window");
+          const pracBlocks = fBlocks.filter(b => b.eventType==="practice" && b.type==="window");
+          const fWindows   = fBlocks.filter(b => !b.eventType && b.type==="window" && b.startTime);
           const fGames     = dayGames.filter(g => g.fieldId===field.id);
           const fPractices = dayPractices.filter(p => p.fieldId===field.id);
-          const busy       = fGames.length + fPractices.length;
-          const borderCol  = isFullDay ? C.danger : (fWindows.length||busy) ? C.warn : C.success;
-          const statusLabel = isFullDay ? "🚫 BLOCKED ALL DAY"
-            : fWindows.length ? `⚠️ ${fWindows.length} TIME BLOCK${fWindows.length>1?"S":""}`
-            : busy ? `⚠️ ${busy} BOOKING${busy>1?"S":""}` : "✅ OPEN";
+          const pracSlotsUsed = pracBlocks.length + fPractices.length;
+          const hasGame    = fGames.length > 0 || gameBlocks.length > 0;
+
+          let borderCol, statusLabel;
+          if (isFullDay)                { borderCol=C.danger;    statusLabel="🚫 BLOCKED ALL DAY"; }
+          else if (hasGame)             { borderCol=C.warn;      statusLabel="⚽ GAME SCHEDULED"; }
+          else if (fWindows.length)     { borderCol=C.warn;      statusLabel=`⚠️ ${fWindows.length} TIME BLOCK${fWindows.length>1?"S":""}`; }
+          else if (pracSlotsUsed >= cap && cap > 0) { borderCol=C.warn; statusLabel=`⚠️ FULL (${pracSlotsUsed}/${cap} slots)`; }
+          else if (pracSlotsUsed > 0)   { borderCol="#8B5CF6";   statusLabel=`⚡ ${pracSlotsUsed}/${cap} SLOTS USED`; }
+          else                          { borderCol=C.success;   statusLabel="✅ OPEN"; }
 
           return (
             <div key={field.id} style={{ background:C.white, borderRadius:12, overflow:"hidden",
@@ -1584,9 +1670,14 @@ function FieldCalendarView({ fields, blocked, games, practices = [] }) {
                   ))}
                 </div>
               )}
-              {fGames.length > 0 && (
+              {(gameBlocks.length > 0 || fGames.length > 0) && (
                 <div style={{ borderTop:`1px solid ${C.border}`, padding:"8px 14px", background:"#FFFBEB" }}>
                   <div style={{ fontSize:10, fontWeight:700, color:C.warn, letterSpacing:0.5, marginBottom:4 }}>⚽ GAMES</div>
+                  {gameBlocks.map(b => (
+                    <div key={b.id} style={{ fontSize:12, color:C.sub, padding:"2px 0" }}>
+                      {b.startTime}–{b.endTime} · {b.reason}
+                    </div>
+                  ))}
                   {fGames.map(g => (
                     <div key={g.id} style={{ fontSize:12, color:C.sub, padding:"2px 0" }}>
                       {g.time} — <strong>{g.homeTeamName}</strong> vs {g.awayTeamName}
@@ -1596,9 +1687,17 @@ function FieldCalendarView({ fields, blocked, games, practices = [] }) {
                   ))}
                 </div>
               )}
-              {fPractices.length > 0 && (
+              {(fPractices.length > 0 || pracBlocks.length > 0) && (
                 <div style={{ borderTop:`1px solid ${C.border}`, padding:"8px 14px", background:"#F0FDF4" }}>
-                  <div style={{ fontSize:10, fontWeight:700, color:C.success, letterSpacing:0.5, marginBottom:4 }}>🏃 PRACTICES</div>
+                  <div style={{ fontSize:10, fontWeight:700, color:C.success, letterSpacing:0.5, marginBottom:4 }}>
+                    🏃 PRACTICES · {pracSlotsUsed}/{cap} slots used
+                    {pracSlotsUsed < cap && <span style={{ color:"#8B5CF6", marginLeft:6, fontWeight:600 }}>· {cap-pracSlotsUsed} still open</span>}
+                  </div>
+                  {pracBlocks.map(b => (
+                    <div key={b.id} style={{ fontSize:12, color:C.sub, padding:"2px 0" }}>
+                      {b.startTime}–{b.endTime} · <strong>{b.reason}</strong>
+                    </div>
+                  ))}
                   {fPractices.map(p => (
                     <div key={p.id} style={{ fontSize:12, color:C.sub, padding:"2px 0" }}>
                       {p.time} · 1 hr — <strong>{p.teamName}</strong>
@@ -1608,7 +1707,7 @@ function FieldCalendarView({ fields, blocked, games, practices = [] }) {
                   ))}
                 </div>
               )}
-              {!isFullDay && !fWindows.length && !busy && (
+              {!isFullDay && !fWindows.length && !hasGame && pracSlotsUsed === 0 && (
                 <div style={{ borderTop:`1px solid ${C.border}`, padding:"10px 14px" }}>
                   <div style={{ fontSize:12, color:C.muted }}>No bookings scheduled</div>
                 </div>
@@ -2122,16 +2221,22 @@ function FieldRequestForm({ fields, blocked, games, requests, teamId, onSave, on
 
   const getStatus = (fieldId) => {
     if (!v.date) return null;
+    const field = fields.find(f => f.id===fieldId);
+    const cap = field?.practiceCapacity ?? 2;
     const dayBlocks = blocked.filter(b => b.fieldId===fieldId && b.date===v.date);
     if (dayBlocks.some(b => b.type==="full" || !b.startTime)) return "blocked";
     const overlapping = v.startTime
       ? dayBlocks.filter(b => b.type==="window" && practiceOverlapsBlock(v.startTime, b))
       : [];
-    if (overlapping.length) return "window";
-    const busy = [...games, ...requests.filter(r=>r.status!=="denied")]
-      .filter(x => x.fieldId===fieldId && x.date===v.date);
-    if (busy.length) return "busy";
-    return "open";
+    const gameOverlap = overlapping.filter(b => b.eventType==="game" || b.eventType==="unavailable" || !b.eventType);
+    if (gameOverlap.length) return "window";
+    const pracOverlap = overlapping.filter(b => b.eventType==="practice");
+    const gamesBusy = games.filter(x => x.fieldId===fieldId && x.date===v.date);
+    if (gamesBusy.length) return "game";
+    const pracUsed = pracOverlap.length + requests.filter(r => r.fieldId===fieldId && r.date===v.date && r.status!=="denied").length;
+    if (pracUsed === 0) return "open";
+    if (pracUsed < cap) return "partial";
+    return "busy";
   };
 
   const selStatus = v.fieldId ? getStatus(v.fieldId) : null;
@@ -2178,10 +2283,22 @@ function FieldRequestForm({ fields, blocked, games, requests, teamId, onSave, on
             ⚠️ Your time overlaps a blocked window. The scheduler may suggest an alternative.
           </div>
         )}
-        {selStatus === "busy" && (
+        {selStatus === "game" && (
           <div style={{ marginTop:8, padding:"8px 12px", background:"#FFFBEB",
             border:"1px solid #FCD34D", borderRadius:8, fontSize:12, color:"#92400E" }}>
-            ⚠️ Other bookings exist on this field that day — the scheduler will verify availability.
+            ⚠️ A game is scheduled on this field — the scheduler will verify availability.
+          </div>
+        )}
+        {selStatus === "partial" && (
+          <div style={{ marginTop:8, padding:"8px 12px", background:"#F5F3FF",
+            border:"1px solid #C4B5FD", borderRadius:8, fontSize:12, color:"#6D28D9" }}>
+            ⚡ One team already has this field — <strong>the other half is likely available.</strong> Your request will probably be approved quickly.
+          </div>
+        )}
+        {selStatus === "busy" && (
+          <div style={{ marginTop:8, padding:"8px 12px", background:"#FEF2F2",
+            border:"1px solid #FCA5A5", borderRadius:8, fontSize:12, color:C.danger }}>
+            ⚠️ Both practice slots are taken for this time — the scheduler may suggest an alternative.
           </div>
         )}
         {selStatus === "open" && (
