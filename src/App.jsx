@@ -9,18 +9,56 @@ const sb = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 
 const uid = () => Math.random().toString(36).slice(2, 9);
 
+/* ─── EMAIL (Resend) ──────────────────────────────────────── */
+const RESEND_KEY    = import.meta.env.VITE_RESEND_API_KEY ?? "";
+const FROM_ADDRESS  = "schedule@cardinalsoccer.com";
+const SCHED_EMAIL   = "Schedule@cardinalsoccerclub.org";
+
+async function sendEmail({ to, subject, html }) {
+  if (!RESEND_KEY) { console.warn("[CSC] No VITE_RESEND_API_KEY — email skipped"); return; }
+  try {
+    await fetch("https://api.resend.com/emails", {
+      method: "POST",
+      headers: { "Content-Type":"application/json", "Authorization":`Bearer ${RESEND_KEY}` },
+      body: JSON.stringify({ from: FROM_ADDRESS, to, subject, html }),
+    });
+  } catch(e) { console.error("[CSC] Email error:", e.message); }
+}
+
 /* ─── ROW MAPPERS  (JS camelCase ↔ Postgres snake_case) ──── */
 const mapLeague = {
   toRow:   l => ({ id:l.id, name:l.name, sport:l.sport, age_groups:l.ageGroups }),
   fromRow: r => ({ id:r.id, name:r.name, sport:r.sport, ageGroups:r.age_groups ?? [] }),
 };
 const mapUser = {
-  toRow:   u => ({ id:u.id, name:u.name, role:u.role, pin:u.pin }),
-  fromRow: r => ({ id:r.id, name:r.name, role:r.role, pin:r.pin }),
+  toRow:   u => ({ id:u.id, name:u.name, role:u.role, pin:u.pin, email:u.email??null }),
+  fromRow: r => ({ id:r.id, name:r.name, role:r.role, pin:r.pin, email:r.email??"" }),
 };
 const mapTeam = {
-  toRow:   t => ({ id:t.id, name:t.name, age_group:t.ageGroup, coach_name:t.coachName, pin:t.pin, league_id:t.leagueId }),
-  fromRow: r => ({ id:r.id, name:r.name, ageGroup:r.age_group, coachName:r.coach_name, pin:r.pin, leagueId:r.league_id }),
+  toRow:   t => ({ id:t.id, name:t.name, age_group:t.ageGroup, coach_name:t.coachName, coach_email:t.coachEmail??null, pin:t.pin, league_id:t.leagueId }),
+  fromRow: r => ({ id:r.id, name:r.name, ageGroup:r.age_group, coachName:r.coach_name, coachEmail:r.coach_email??"", pin:r.pin, leagueId:r.league_id }),
+};
+const mapRequest = {
+  toRow: r => ({
+    id:r.id,               team_id:r.teamId,          team_name:r.teamName,
+    coach_name:r.coachName??null, coach_email:r.coachEmail??null,
+    field_id:r.fieldId,    field_name:r.fieldName,
+    date:r.date,           start_time:r.startTime,    end_time:r.endTime,
+    notes:r.notes??null,   status:r.status,           scheduler_note:r.schedulerNote??null,
+    alt_field_id:r.altFieldId??null, alt_field_name:r.altFieldName??null,
+    alt_date:r.altDate??null, alt_start_time:r.altStartTime??null, alt_end_time:r.altEndTime??null,
+    age_group:r.ageGroup??null, league_id:r.leagueId??null,
+  }),
+  fromRow: r => ({
+    id:r.id,               teamId:r.team_id,          teamName:r.team_name,
+    coachName:r.coach_name??"",  coachEmail:r.coach_email??"",
+    fieldId:r.field_id,    fieldName:r.field_name,
+    date:r.date,           startTime:r.start_time,    endTime:r.end_time,
+    notes:r.notes??"",     status:r.status,           schedulerNote:r.scheduler_note??"",
+    altFieldId:r.alt_field_id??"",  altFieldName:r.alt_field_name??"",
+    altDate:r.alt_date??"",  altStartTime:r.alt_start_time??"",  altEndTime:r.alt_end_time??"",
+    ageGroup:r.age_group??"",  leagueId:r.league_id??"",
+  }),
 };
 const mapField = {
   toRow:   f => ({ id:f.id, name:f.name, location:f.location, address:f.address??null, types:f.types??[], is_gym:f.isGym??false }),
@@ -189,6 +227,7 @@ export default function App() {
   const [users,     setUsers]     = useState([]);
   const [practices, setPractices] = useState([]);
   const [leagues,   setLeagues]   = useState([]);
+  const [requests,  setRequests]  = useState([]);
 
   /* ── Initial load from Supabase ── */
   useEffect(() => {
@@ -208,6 +247,7 @@ export default function App() {
           { data: gData },
           { data: bData },
           { data: pData },
+          { data: rData },
         ] = await Promise.all([
           sb.from("leagues").select("*"),
           sb.from("users").select("*"),
@@ -216,6 +256,7 @@ export default function App() {
           sb.from("games").select("*"),
           sb.from("blocked").select("*"),
           sb.from("practices").select("*"),
+          sb.from("field_requests").select("*"),
         ]);
 
         if (lErr) { setDbError(`Supabase error: ${lErr.message}`); setReady(true); return; }
@@ -227,6 +268,7 @@ export default function App() {
         let g = (gData  ?? []).map(mapGame.fromRow);
         let b = (bData  ?? []).map(mapBlocked.fromRow);
         let p = (pData  ?? []).map(mapPractice.fromRow);
+        let r = (rData  ?? []).map(mapRequest.fromRow);
 
         /* ── First-run seed (empty DB) ── */
         if (!u.length) {
@@ -248,7 +290,7 @@ export default function App() {
         }
 
         setLeagues(l); setUsers(u); setTeams(t); setFields(f);
-        setGames(g);   setBlocked(b); setPractices(p);
+        setGames(g);   setBlocked(b); setPractices(p); setRequests(r);
       } catch (e) {
         setDbError(`Failed to connect to Supabase: ${e.message}`);
       }
@@ -257,13 +299,14 @@ export default function App() {
   }, []);
 
   /* ── Updaters: diff → Supabase, then update local state ── */
-  const upTeams     = async v => { await syncTable("teams",     v, teams,     mapTeam);     setTeams(v);     };
-  const upFields    = async v => { await syncTable("fields",    v, fields,    mapField);    setFields(v);    };
-  const upGames     = async v => { await syncTable("games",     v, games,     mapGame);     setGames(v);     };
-  const upBlocked   = async v => { await syncTable("blocked",   v, blocked,   mapBlocked);  setBlocked(v);   };
-  const upUsers     = async v => { await syncTable("users",     v, users,     mapUser);     setUsers(v);     };
-  const upPractices = async v => { await syncTable("practices", v, practices, mapPractice); setPractices(v); };
-  const upLeagues   = async v => { await syncTable("leagues",   v, leagues,   mapLeague);   setLeagues(v);   };
+  const upTeams     = async v => { await syncTable("teams",         v, teams,     mapTeam);     setTeams(v);     };
+  const upFields    = async v => { await syncTable("fields",        v, fields,    mapField);    setFields(v);    };
+  const upGames     = async v => { await syncTable("games",         v, games,     mapGame);     setGames(v);     };
+  const upBlocked   = async v => { await syncTable("blocked",       v, blocked,   mapBlocked);  setBlocked(v);   };
+  const upUsers     = async v => { await syncTable("users",         v, users,     mapUser);     setUsers(v);     };
+  const upPractices = async v => { await syncTable("practices",     v, practices, mapPractice); setPractices(v); };
+  const upLeagues   = async v => { await syncTable("leagues",       v, leagues,   mapLeague);   setLeagues(v);   };
+  const upRequests  = async v => { await syncTable("field_requests",v, requests,  mapRequest);  setRequests(v);  };
 
   if (!ready) return (
     <div style={{ display:"flex", alignItems:"center", justifyContent:"center",
@@ -293,11 +336,12 @@ export default function App() {
     </div>
   );
 
-  const common = { teams, fields, games, blocked, users, practices, leagues,
-                   upTeams, upFields, upGames, upBlocked, upUsers, upPractices, upLeagues };
+  const common = { teams, fields, games, blocked, users, practices, leagues, requests,
+                   upTeams, upFields, upGames, upBlocked, upUsers, upPractices, upLeagues, upRequests };
 
   if (!user) return <LoginScreen {...common} onLogin={setUser} />;
-  if (user.role === "admin") return <AdminDashboard {...common} user={user} onLogout={() => setUser(null)} />;
+  if (user.role === "admin")     return <AdminDashboard     {...common} user={user} onLogout={() => setUser(null)} />;
+  if (user.role === "scheduler") return <SchedulerDashboard {...common} user={user} onLogout={() => setUser(null)} />;
   return <CoachDashboard {...common} user={user} onLogout={() => setUser(null)} />;
 }
 
@@ -311,10 +355,13 @@ function LoginScreen({ users, teams, onLogin }) {
   const attempt = () => {
     const admin = users.find(u => u.role === "admin" && u.pin === pin);
     if (admin) { onLogin(admin); return; }
+    const scheduler = users.find(u => u.role === "scheduler" && u.pin === pin);
+    if (scheduler) { onLogin(scheduler); return; }
     const team = teams.find(t => t.pin === pin);
     if (team) {
       onLogin({ id:"coach-"+team.id, name:team.coachName||"Coach", role:"coach",
-                teamId:team.id, teamName:team.name, ageGroup:team.ageGroup });
+                teamId:team.id, teamName:team.name, ageGroup:team.ageGroup,
+                coachEmail:team.coachEmail||"" });
       return;
     }
     setError("Invalid PIN. Please try again.");
@@ -419,14 +466,17 @@ function AdminDashboard(props) {
     { id:"schedule",  icon:"📅", label:"Schedule" },
     { id:"generator", icon:"⚡", label:"Generator" },
     { id:"practices", icon:"🏃", label:"Practices" },
+    { id:"requests",  icon:"📬", label:"Field Requests" },
     { id:"leagues",   icon:"🏆", label:"Leagues" },
+    { id:"users",     icon:"🔑", label:"Users & Access" },
   ];
 
+  const pendingReqs = requests.filter(r => r.status === "pending");
   const stats = [
     { label:"Teams",     value:leagueTeams.length },
     { label:"Fields",    value:fields.length },
     { label:"Games",     value:leagueGames.length },
-    { label:"Practices", value:leaguePractices.length },
+    { label:"Pending",   value:pendingReqs.length, highlight: pendingReqs.length > 0 },
   ];
 
   return (
@@ -479,7 +529,7 @@ function AdminDashboard(props) {
           {stats.map(s => (
             <div key={s.label} style={{ display:"flex", justifyContent:"space-between", padding:"4px 0", fontSize:12 }}>
               <span style={{ color:"rgba(255,255,255,0.4)" }}>{s.label}</span>
-              <span style={{ color:C.white, fontWeight:600 }}>{s.value}</span>
+              <span style={{ color: s.highlight ? C.gold : C.white, fontWeight:600 }}>{s.value}</span>
             </div>
           ))}
         </div>
@@ -511,7 +561,9 @@ function AdminDashboard(props) {
         {tab==="schedule"  && <ScheduleViewer  {...adminProps} />}
         {tab==="generator" && <ScheduleGenerator {...adminProps} onDone={() => setTab("schedule")} />}
         {tab==="practices" && <PracticesAdmin  {...adminProps} />}
+        {tab==="requests"  && <RequestsAdmin   {...adminProps} />}
         {tab==="leagues"   && <LeaguesManager  {...props} />}
+        {tab==="users"     && <UsersManager    {...props} />}
       </div>
     </div>
   );
@@ -617,12 +669,12 @@ function TeamsManager({ teams, upTeams, activeLeagueId, activeLeague }) {
 }
 
 function TeamForm({ initial, ageGroups, onSave, onClose }) {
-  const [v, setV] = useState({ name:"", ageGroup:ageGroups[0]||"U6", coachName:"", pin:"", ...initial });
+  const [v, setV] = useState({ name:"", ageGroup:ageGroups[0]||"U6", coachName:"", coachEmail:"", pin:"", ...initial });
   const set = k => e => setV(p => ({...p, [k]:e.target.value}));
   const valid = v.name.trim() && v.coachName.trim() && v.pin.trim().length >= 4;
   return (
     <div style={{ display:"flex", flexDirection:"column", gap:14 }}>
-      <FInput label="Team Name"   value={v.name}      onChange={set("name")}      placeholder="e.g. Red Cardinals" />
+      <FInput label="Team Name"   value={v.name}       onChange={set("name")}       placeholder="e.g. Red Cardinals" />
       <div>
         <Label>AGE GROUP</Label>
         <div style={{ display:"flex", gap:8, marginTop:8, flexWrap:"wrap" }}>
@@ -635,7 +687,8 @@ function TeamForm({ initial, ageGroups, onSave, onClose }) {
           ))}
         </div>
       </div>
-      <FInput label="Coach Name"  value={v.coachName} onChange={set("coachName")} placeholder="e.g. Coach Smith" />
+      <FInput label="Coach Name"  value={v.coachName}  onChange={set("coachName")}  placeholder="e.g. Coach Smith" />
+      <FInput label="Coach Email" value={v.coachEmail||""} onChange={set("coachEmail")} placeholder="e.g. coach@email.com" type="email" />
       <FInput label="Coach PIN (4+ digits)" value={v.pin} onChange={set("pin")} placeholder="e.g. 1234" type="text" maxLength={8} />
       <div style={{ display:"flex", gap:10, marginTop:6 }}>
         <Btn onClick={() => valid && onSave(v)} full disabled={!valid}>Save Team</Btn>
@@ -1308,7 +1361,8 @@ function ScheduleGenerator({ teams, fields, games, upGames, onDone, activeLeague
 /* ═══════════════════════════════════════════════════════════
    COACH DASHBOARD
 ═══════════════════════════════════════════════════════════ */
-function CoachDashboard({ user, teams, fields, games, blocked, practices, upPractices, onLogout }) {
+function CoachDashboard({ user, teams, fields, games, blocked, practices, upPractices,
+                          requests, upRequests, onLogout }) {
   const [tab, setTab] = useState("schedule");
   const team       = teams.find(t => t.id === user.teamId);
   const myGames    = games
@@ -1408,7 +1462,8 @@ function CoachDashboard({ user, teams, fields, games, blocked, practices, upPrac
         {tab==="practices" && (
           <PracticesCoach
             user={user} team={team} practices={myPractices} allPractices={practices}
-            fields={fields} blocked={blocked} games={games} upPractices={upPractices} />
+            fields={fields} blocked={blocked} games={games}
+            upPractices={upPractices} requests={requests} upRequests={upRequests} />
         )}
         {tab==="fields" && (
           <FieldCalendarView fields={fields} blocked={blocked} games={games} practices={practices} />
@@ -1636,89 +1691,133 @@ function PracticesAdmin({ practices, teams, fields, upPractices }) {
 }
 
 /* ═══════════════════════════════════════════════════════════
-   PRACTICES — COACH VIEW
+   PRACTICES — COACH VIEW  (now a field request flow)
 ═══════════════════════════════════════════════════════════ */
-function PracticesCoach({ user, team, practices, allPractices, fields, blocked, games, upPractices }) {
+function PracticesCoach({ user, team, practices, allPractices, fields, blocked, games,
+                          upPractices, requests, upRequests }) {
   const [modal, setModal] = useState(null);
+
+  const myRequests = requests
+    .filter(r => r.teamId === user.teamId)
+    .sort((a,b) => b.id.localeCompare(a.id));
 
   const upcoming = practices.filter(p => new Date(p.date+"T23:59:59") >= new Date());
   const past     = practices.filter(p => new Date(p.date+"T23:59:59") <  new Date());
 
-  const handleSave = async (p) => {
+  const pending  = myRequests.filter(r => r.status === "pending");
+  const decided  = myRequests.filter(r => r.status !== "pending");
+
+  const handleSubmit = async (req) => {
     const full = {
-      ...p, id: p.id||uid(),
-      teamId:    user.teamId,
-      teamName:  team?.name||"My Team",
-      ageGroup:  team?.ageGroup||"",
-      coachName: team?.coachName||user.name,
-      leagueId:  team?.leagueId||user.leagueId||"",
+      ...req, id: uid(),
+      teamId:     user.teamId,
+      teamName:   team?.name||"My Team",
+      ageGroup:   team?.ageGroup||"",
+      coachName:  team?.coachName||user.name,
+      coachEmail: user.coachEmail||team?.coachEmail||"",
+      leagueId:   team?.leagueId||"",
+      status:     "pending",
     };
-    const updated = p.id
-      ? allPractices.map(x => x.id===p.id ? full : x)
-      : [...allPractices, full];
-    await upPractices(updated);
+    await upRequests([...requests, full]);
+
+    // Email field scheduler
+    await sendEmail({
+      to: SCHED_EMAIL,
+      subject: `New Practice Request — ${full.teamName}`,
+      html: `
+        <h2>New Field Practice Request</h2>
+        <p><strong>Team:</strong> ${full.teamName} (${full.ageGroup})</p>
+        <p><strong>Coach:</strong> ${full.coachName}</p>
+        <p><strong>Requested Field:</strong> ${full.fieldName}</p>
+        <p><strong>Date:</strong> ${new Date(full.date+"T12:00:00").toLocaleDateString("en-US",{weekday:"long",month:"long",day:"numeric",year:"numeric"})}</p>
+        <p><strong>Time:</strong> ${full.startTime} – ${full.endTime}</p>
+        ${full.notes ? `<p><strong>Notes:</strong> ${full.notes}</p>` : ""}
+        <p><a href="${window.location.origin}">Log in to review →</a></p>
+      `,
+    });
     setModal(null);
   };
 
-  const del = async id => {
+  const cancelRequest = async (id) => {
+    if (window.confirm("Cancel this field request?"))
+      await upRequests(requests.filter(r => r.id !== id));
+  };
+
+  const delPractice = async id => {
     if (window.confirm("Delete this practice?"))
-      await upPractices(allPractices.filter(p => p.id!==id));
+      await upPractices(allPractices.filter(p => p.id !== id));
   };
 
   return (
     <div>
-      <PageHeader title="Practices"
-        subtitle={`${upcoming.length} upcoming · ${past.length} past`}
-        action={<Btn onClick={() => setModal({})}>＋ Schedule Practice</Btn>} />
+      <PageHeader title="Practices & Field Requests"
+        subtitle={`${upcoming.length} confirmed · ${pending.length} pending approval`}
+        action={<Btn onClick={() => setModal({})}>＋ Request Field</Btn>} />
 
-      {practices.length===0
-        ? (
-          <div style={{ textAlign:"center", padding:"60px 20px", background:C.white,
-            borderRadius:12, border:`2px dashed ${C.border}` }}>
-            <div style={{ fontSize:44, marginBottom:14 }}>🏃</div>
-            <div style={{ fontFamily:"Oswald,sans-serif", fontSize:20, color:C.navy, marginBottom:8 }}>
-              NO PRACTICES YET
-            </div>
-            <div style={{ fontSize:14, color:C.muted, marginBottom:20 }}>
-              Schedule your first practice — pick a date, time, field, and duration.
-            </div>
-            <Btn onClick={() => setModal({})}>＋ Schedule First Practice</Btn>
+      {/* Pending requests */}
+      {pending.length > 0 && (
+        <div style={{ marginBottom:28 }}>
+          <SectionLabel style={{ marginBottom:10 }}>🟡 AWAITING APPROVAL</SectionLabel>
+          <div style={{ display:"flex", flexDirection:"column", gap:10, marginTop:10 }}>
+            {pending.map(r => (
+              <RequestStatusCard key={r.id} req={r} onCancel={() => cancelRequest(r.id)} />
+            ))}
           </div>
-        ) : (
-          <div>
-            {upcoming.length > 0 && (
-              <div style={{ marginBottom:28 }}>
-                <SectionLabel style={{ marginBottom:12 }}>UPCOMING PRACTICES</SectionLabel>
-                <div style={{ display:"flex", flexDirection:"column", gap:10, marginTop:10 }}>
-                  {upcoming.map(p => (
-                    <PracticeCard key={p.id} practice={p}
-                      onEdit={() => setModal(p)} onDelete={() => del(p.id)} />
-                  ))}
-                </div>
-              </div>
-            )}
-            {past.length > 0 && (
-              <div style={{ opacity:0.6 }}>
-                <SectionLabel style={{ marginBottom:12 }}>PAST PRACTICES</SectionLabel>
-                <div style={{ display:"flex", flexDirection:"column", gap:10, marginTop:10 }}>
-                  {past.map(p => (
-                    <PracticeCard key={p.id} practice={p}
-                      onEdit={() => setModal(p)} onDelete={() => del(p.id)} past />
-                  ))}
-                </div>
-              </div>
-            )}
-          </div>
-        )
-      }
+        </div>
+      )}
 
-      {modal!==null && (
-        <Modal title={modal.id ? "Edit Practice" : "Schedule Practice"} onClose={() => setModal(null)}>
-          <PracticeForm
-            initial={modal} fields={fields} blocked={blocked}
-            games={games} allPractices={allPractices}
-            teamId={user.teamId}
-            onSave={handleSave} onClose={() => setModal(null)} />
+      {/* Confirmed practices */}
+      {upcoming.length > 0 && (
+        <div style={{ marginBottom:28 }}>
+          <SectionLabel style={{ marginBottom:10 }}>✅ CONFIRMED PRACTICES</SectionLabel>
+          <div style={{ display:"flex", flexDirection:"column", gap:10, marginTop:10 }}>
+            {upcoming.map(p => (
+              <PracticeCard key={p.id} practice={p} onDelete={() => delPractice(p.id)} />
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Decided requests (denied / alternatives offered) */}
+      {decided.filter(r => r.status !== "approved").length > 0 && (
+        <div style={{ marginBottom:28 }}>
+          <SectionLabel style={{ marginBottom:10 }}>📋 PAST REQUESTS</SectionLabel>
+          <div style={{ display:"flex", flexDirection:"column", gap:10, marginTop:10, opacity:0.7 }}>
+            {decided.filter(r => r.status !== "approved").map(r => (
+              <RequestStatusCard key={r.id} req={r} />
+            ))}
+          </div>
+        </div>
+      )}
+
+      {past.length > 0 && (
+        <div style={{ opacity:0.6 }}>
+          <SectionLabel style={{ marginBottom:10 }}>PAST PRACTICES</SectionLabel>
+          <div style={{ display:"flex", flexDirection:"column", gap:10, marginTop:10 }}>
+            {past.map(p => <PracticeCard key={p.id} practice={p} past />)}
+          </div>
+        </div>
+      )}
+
+      {!pending.length && !upcoming.length && !past.length && (
+        <div style={{ textAlign:"center", padding:"60px 20px", background:C.white,
+          borderRadius:12, border:`2px dashed ${C.border}` }}>
+          <div style={{ fontSize:44, marginBottom:14 }}>🏃</div>
+          <div style={{ fontFamily:"Oswald,sans-serif", fontSize:20, color:C.navy, marginBottom:8 }}>
+            NO PRACTICES YET
+          </div>
+          <div style={{ fontSize:14, color:C.muted, marginBottom:20 }}>
+            Submit a field request and the field scheduler will confirm your time.
+          </div>
+          <Btn onClick={() => setModal({})}>＋ Request a Field</Btn>
+        </div>
+      )}
+
+      {modal !== null && (
+        <Modal title="Request Practice Field" onClose={() => setModal(null)}>
+          <FieldRequestForm
+            fields={fields} blocked={blocked} games={games} requests={requests}
+            teamId={user.teamId} onSave={handleSubmit} onClose={() => setModal(null)} />
         </Modal>
       )}
     </div>
@@ -2000,6 +2099,584 @@ function LeagueForm({ initial, onSave, onClose }) {
       <div style={{ display:"flex", gap:10, marginTop:4 }}>
         <Btn onClick={() => v.name && v.ageGroups.length && onSave(v)} full
           disabled={!v.name || !v.ageGroups.length}>Save League</Btn>
+        <Btn onClick={onClose} outline>Cancel</Btn>
+      </div>
+    </div>
+  );
+}
+
+/* ═══════════════════════════════════════════════════════════
+   FIELD REQUEST FORM  (coach submits)
+═══════════════════════════════════════════════════════════ */
+function FieldRequestForm({ fields, blocked, games, requests, teamId, onSave, onClose }) {
+  const [v, setV] = useState({ date:"", startTime:"5:00 PM", endTime:"6:00 PM", fieldId:"", fieldName:"", notes:"" });
+  const set = k => e => setV(p => ({...p, [k]:e.target.value}));
+
+  const handleFieldChange = e => {
+    const f = fields.find(x => x.id===e.target.value);
+    setV(p => ({...p, fieldId:e.target.value, fieldName:f?.name||""}));
+  };
+
+  const getStatus = (fieldId) => {
+    if (!v.date) return null;
+    const dayBlocks = blocked.filter(b => b.fieldId===fieldId && b.date===v.date);
+    if (dayBlocks.some(b => b.type==="full" || !b.startTime)) return "blocked";
+    const overlapping = v.startTime
+      ? dayBlocks.filter(b => b.type==="window" && practiceOverlapsBlock(v.startTime, b))
+      : [];
+    if (overlapping.length) return "window";
+    const busy = [...games, ...requests.filter(r=>r.status!=="denied")]
+      .filter(x => x.fieldId===fieldId && x.date===v.date);
+    if (busy.length) return "busy";
+    return "open";
+  };
+
+  const selStatus = v.fieldId ? getStatus(v.fieldId) : null;
+  const valid = v.date && v.startTime && v.endTime && v.fieldId;
+
+  return (
+    <div style={{ display:"flex", flexDirection:"column", gap:16 }}>
+      <div style={{ padding:"10px 14px", background:"#EEF2FF", border:"1px solid #C7D2FE",
+        borderRadius:8, fontSize:13, color:"#4338CA" }}>
+        📬 Your request goes to the field scheduler for approval. You'll get an email once it's confirmed or if an alternative is suggested.
+      </div>
+
+      <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr 1fr", gap:10 }}>
+        <FInput label="Date" type="date" value={v.date} onChange={set("date")} />
+        <FInput label="Start Time" value={v.startTime} onChange={set("startTime")} placeholder="5:00 PM" />
+        <FInput label="End Time"   value={v.endTime}   onChange={set("endTime")}   placeholder="6:00 PM" />
+      </div>
+
+      <div>
+        <Label>PREFERRED FIELD</Label>
+        <select value={v.fieldId} onChange={handleFieldChange} style={{
+          width:"100%", padding:"10px 12px", border:`1px solid ${C.border}`,
+          borderRadius:8, fontSize:14, marginTop:8, outline:"none",
+          fontFamily:"DM Sans,sans-serif", background:C.white }}>
+          <option value="">— Select a field —</option>
+          {fields.map(f => {
+            const s = getStatus(f.id);
+            return (
+              <option key={f.id} value={f.id}>
+                {f.name} · {f.location}{s==="blocked"?" 🚫 BLOCKED":s==="window"?" ⚠️ Time block":s==="busy"?" ⚠️ Other bookings":""}
+              </option>
+            );
+          })}
+        </select>
+        {selStatus === "blocked" && (
+          <div style={{ marginTop:8, padding:"8px 12px", background:"#FEF2F2",
+            border:"1px solid #FCA5A5", borderRadius:8, fontSize:12, color:C.danger }}>
+            🚫 This field is fully blocked on that day. Please select a different field or date.
+          </div>
+        )}
+        {selStatus === "window" && (
+          <div style={{ marginTop:8, padding:"8px 12px", background:"#FEF2F2",
+            border:"1px solid #FCA5A5", borderRadius:8, fontSize:12, color:C.danger }}>
+            ⚠️ Your time overlaps a blocked window. The scheduler may suggest an alternative.
+          </div>
+        )}
+        {selStatus === "busy" && (
+          <div style={{ marginTop:8, padding:"8px 12px", background:"#FFFBEB",
+            border:"1px solid #FCD34D", borderRadius:8, fontSize:12, color:"#92400E" }}>
+            ⚠️ Other bookings exist on this field that day — the scheduler will verify availability.
+          </div>
+        )}
+        {selStatus === "open" && (
+          <div style={{ marginTop:8, padding:"8px 12px", background:"#F0FDF4",
+            border:"1px solid #86EFAC", borderRadius:8, fontSize:12, color:C.success }}>
+            ✅ Field looks open — your request will likely be approved quickly.
+          </div>
+        )}
+      </div>
+
+      <FInput label="Notes (optional)" value={v.notes} onChange={set("notes")}
+        placeholder="e.g. Need cones set up, U8 scrimmage format" />
+
+      <div style={{ display:"flex", gap:10, marginTop:4 }}>
+        <Btn onClick={() => valid && onSave(v)} full disabled={!valid}>Submit Request</Btn>
+        <Btn onClick={onClose} outline>Cancel</Btn>
+      </div>
+    </div>
+  );
+}
+
+/* ─── REQUEST STATUS CARD (coach view) ───────────────────── */
+function RequestStatusCard({ req: r, onCancel }) {
+  const d = new Date(r.date+"T12:00:00");
+  const statusColor = r.status==="approved" ? C.success : r.status==="denied" ? C.danger : C.warn;
+  const statusLabel = r.status==="approved" ? "✅ Approved" : r.status==="denied" ? "❌ Denied" : "🟡 Pending";
+  return (
+    <div style={{ background:C.white, borderRadius:12, padding:"16px 20px",
+      border:`1px solid ${C.border}`, borderLeft:`4px solid ${statusColor}`,
+      boxShadow:"0 1px 4px rgba(0,0,0,0.04)" }}>
+      <div style={{ display:"flex", justifyContent:"space-between", alignItems:"flex-start" }}>
+        <div>
+          <div style={{ fontWeight:700, fontSize:15, color:C.text }}>
+            📬 {r.fieldName}
+          </div>
+          <div style={{ fontSize:13, color:C.muted, marginTop:3 }}>
+            {d.toLocaleDateString("en-US",{weekday:"short",month:"short",day:"numeric"})} · {r.startTime}–{r.endTime}
+          </div>
+          {r.notes && <div style={{ fontSize:12, color:C.sub, marginTop:4, fontStyle:"italic" }}>"{r.notes}"</div>}
+        </div>
+        <span style={{ fontSize:12, padding:"4px 10px", borderRadius:12,
+          background:`${statusColor}18`, color:statusColor, fontWeight:700, flexShrink:0 }}>
+          {statusLabel}
+        </span>
+      </div>
+
+      {r.schedulerNote && (
+        <div style={{ marginTop:10, padding:"8px 12px", background:C.bg,
+          borderRadius:8, fontSize:13, color:C.sub }}>
+          💬 <strong>Scheduler note:</strong> {r.schedulerNote}
+        </div>
+      )}
+
+      {(r.altFieldName || r.altDate) && (
+        <div style={{ marginTop:8, padding:"10px 12px", background:"#EEF2FF",
+          border:"1px solid #C7D2FE", borderRadius:8, fontSize:13, color:"#4338CA" }}>
+          🔄 <strong>Alternative suggested:</strong>&nbsp;
+          {r.altFieldName || r.fieldName} · {r.altDate ? new Date(r.altDate+"T12:00:00").toLocaleDateString("en-US",{month:"short",day:"numeric"}) : r.date} · {r.altStartTime}–{r.altEndTime}
+        </div>
+      )}
+
+      {r.status === "pending" && onCancel && (
+        <div style={{ marginTop:10 }}>
+          <button onClick={onCancel} style={{ fontSize:12, color:C.danger, background:"none",
+            border:"none", cursor:"pointer", padding:0 }}>Cancel request</button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* ═══════════════════════════════════════════════════════════
+   REQUESTS ADMIN  (admin read-only overview)
+═══════════════════════════════════════════════════════════ */
+function RequestsAdmin({ requests }) {
+  const [filter, setFilter] = useState("pending");
+  const filtered = requests.filter(r => filter==="all" || r.status===filter)
+    .sort((a,b) => b.id.localeCompare(a.id));
+
+  return (
+    <div>
+      <PageHeader title="Field Requests" subtitle={`${requests.filter(r=>r.status==="pending").length} pending approval`} />
+      <div style={{ display:"flex", gap:8, marginBottom:20 }}>
+        {[["pending","🟡 Pending"],["approved","✅ Approved"],["denied","❌ Denied"],["all","All"]].map(([v,l]) => (
+          <Chip key={v} active={filter===v} onClick={() => setFilter(v)}>{l}</Chip>
+        ))}
+      </div>
+      {filtered.length === 0
+        ? <EmptyState icon="📬" msg="No requests in this category." />
+        : (
+          <div style={{ display:"flex", flexDirection:"column", gap:10 }}>
+            {filtered.map(r => (
+              <div key={r.id} style={{ background:C.white, borderRadius:12, padding:"14px 18px",
+                border:`1px solid ${C.border}` }}>
+                <div style={{ display:"flex", justifyContent:"space-between", alignItems:"center" }}>
+                  <div>
+                    <div style={{ fontWeight:700, fontSize:14 }}>{r.teamName} → {r.fieldName}</div>
+                    <div style={{ fontSize:13, color:C.muted, marginTop:2 }}>
+                      {new Date(r.date+"T12:00:00").toLocaleDateString("en-US",{weekday:"short",month:"short",day:"numeric"})} · {r.startTime}–{r.endTime} · {r.coachName}
+                    </div>
+                  </div>
+                  <span style={{ fontSize:11, padding:"3px 10px", borderRadius:10, fontWeight:700,
+                    background: r.status==="approved"?"#DCFCE7":r.status==="denied"?"#FEE2E2":"#FEF9C3",
+                    color: r.status==="approved"?C.success:r.status==="denied"?C.danger:C.warn }}>
+                    {r.status.toUpperCase()}
+                  </span>
+                </div>
+                {r.schedulerNote && (
+                  <div style={{ marginTop:8, fontSize:12, color:C.sub }}>💬 {r.schedulerNote}</div>
+                )}
+              </div>
+            ))}
+          </div>
+        )
+      }
+    </div>
+  );
+}
+
+/* ═══════════════════════════════════════════════════════════
+   USERS MANAGER  (admin manages scheduler account)
+═══════════════════════════════════════════════════════════ */
+function UsersManager({ users, upUsers }) {
+  const [modal, setModal] = useState(null);
+  const nonAdmin = users.filter(u => u.role !== "admin");
+
+  const handleSave = async (u) => {
+    await upUsers(u.id
+      ? users.map(x => x.id===u.id ? u : x)
+      : [...users, { ...u, id:uid() }]);
+    setModal(null);
+  };
+  const handleDelete = async (id) => {
+    if (window.confirm("Remove this user?")) await upUsers(users.filter(u => u.id!==id));
+  };
+
+  return (
+    <div>
+      <PageHeader title="Users & Access"
+        subtitle="Manage scheduler and other staff logins"
+        action={<Btn onClick={() => setModal({})}>＋ Add User</Btn>} />
+
+      <div style={{ display:"grid", gridTemplateColumns:"repeat(auto-fill,minmax(280px,1fr))", gap:14 }}>
+        {nonAdmin.map(u => (
+          <div key={u.id} style={{ background:C.white, borderRadius:12, padding:"18px",
+            border:`1px solid ${C.border}` }}>
+            <div style={{ display:"flex", justifyContent:"space-between", alignItems:"flex-start" }}>
+              <div>
+                <div style={{ fontWeight:700, fontSize:15 }}>{u.name}</div>
+                <div style={{ fontSize:12, color:C.muted, marginTop:3 }}>
+                  {u.role === "scheduler" ? "🗓️ Field Scheduler" : u.role}
+                </div>
+                {u.email && <div style={{ fontSize:12, color:C.sub, marginTop:2 }}>✉️ {u.email}</div>}
+              </div>
+              <div style={{ display:"flex", gap:4 }}>
+                <IconBtn onClick={() => setModal(u)}>✏️</IconBtn>
+                <IconBtn onClick={() => handleDelete(u.id)}>🗑️</IconBtn>
+              </div>
+            </div>
+            <div style={{ marginTop:12, paddingTop:12, borderTop:`1px solid ${C.border}` }}>
+              <span style={{ fontSize:12, color:C.muted }}>
+                PIN:&nbsp;<code style={{ background:C.bg, padding:"2px 7px", borderRadius:5,
+                  fontFamily:"monospace", fontSize:13 }}>{u.pin}</code>
+              </span>
+            </div>
+          </div>
+        ))}
+        {nonAdmin.length === 0 && (
+          <EmptyState icon="🔑" msg="No staff users yet. Add a Field Scheduler to get started." />
+        )}
+      </div>
+
+      {modal !== null && (
+        <Modal title={modal.id ? "Edit User" : "Add Staff User"} onClose={() => setModal(null)}>
+          <UserForm initial={modal} onSave={handleSave} onClose={() => setModal(null)} />
+        </Modal>
+      )}
+    </div>
+  );
+}
+
+function UserForm({ initial, onSave, onClose }) {
+  const [v, setV] = useState({ name:"", role:"scheduler", email:"", pin:"", ...initial });
+  const set = k => e => setV(p => ({...p, [k]:e.target.value}));
+  const valid = v.name.trim() && v.pin.trim().length >= 4;
+  return (
+    <div style={{ display:"flex", flexDirection:"column", gap:14 }}>
+      <FInput label="Full Name" value={v.name} onChange={set("name")} placeholder="e.g. Jane Smith" />
+      <div>
+        <Label>ROLE</Label>
+        <div style={{ display:"flex", gap:8, marginTop:8 }}>
+          {[["scheduler","🗓️ Field Scheduler"],["staff","👤 Staff (read-only)"]].map(([val,lbl]) => (
+            <button key={val} onClick={() => setV(p=>({...p,role:val}))} style={{
+              flex:1, padding:"9px", border:`1px solid ${v.role===val?C.red:C.border}`,
+              background:v.role===val?C.red:C.white, color:v.role===val?C.white:C.sub,
+              borderRadius:8, fontSize:13, fontWeight:600, cursor:"pointer"
+            }}>{lbl}</button>
+          ))}
+        </div>
+      </div>
+      <FInput label="Email" value={v.email||""} onChange={set("email")} placeholder="e.g. scheduler@cardinalsoccer.com" type="email" />
+      <FInput label="PIN (4+ digits)" value={v.pin} onChange={set("pin")} placeholder="e.g. 9876" type="text" maxLength={8} />
+      <div style={{ display:"flex", gap:10, marginTop:4 }}>
+        <Btn onClick={() => valid && onSave(v)} full disabled={!valid}>Save User</Btn>
+        <Btn onClick={onClose} outline>Cancel</Btn>
+      </div>
+    </div>
+  );
+}
+
+/* ═══════════════════════════════════════════════════════════
+   SCHEDULER DASHBOARD
+═══════════════════════════════════════════════════════════ */
+function SchedulerDashboard({ user, fields, blocked, games, practices, requests,
+                               upBlocked, upPractices, upRequests, onLogout }) {
+  const [tab, setTab] = useState("requests");
+  const pending = requests.filter(r => r.status === "pending");
+
+  return (
+    <div style={{ display:"flex", height:"100vh", fontFamily:"DM Sans,sans-serif", background:C.bg }}>
+      <GFont />
+      <div style={{ width:220, background:C.navy, display:"flex", flexDirection:"column",
+        flexShrink:0, boxShadow:"4px 0 20px rgba(0,0,0,0.2)" }}>
+        <div style={{ padding:"22px 18px 18px", borderBottom:"1px solid rgba(255,255,255,0.07)" }}>
+          <div style={{ display:"flex", alignItems:"center", gap:10 }}>
+            <div style={{ width:38, height:38, borderRadius:"50%", background:C.gold,
+              display:"flex", alignItems:"center", justifyContent:"center", fontSize:18 }}>🗓️</div>
+            <div>
+              <div style={{ fontFamily:"Oswald,sans-serif", color:C.white, fontWeight:600, fontSize:13 }}>
+                CARDINAL SC
+              </div>
+              <div style={{ color:C.gold, fontSize:11, fontWeight:600, letterSpacing:1 }}>
+                FIELD SCHEDULER
+              </div>
+            </div>
+          </div>
+        </div>
+        <nav style={{ flex:1, padding:"14px 10px" }}>
+          {[
+            { id:"requests", icon:"📬", label:"Requests", badge: pending.length },
+            { id:"calendar", icon:"🏟️", label:"Field Calendar" },
+          ].map(n => (
+            <button key={n.id} onClick={() => setTab(n.id)} style={{
+              width:"100%", display:"flex", alignItems:"center", gap:10, padding:"10px 12px",
+              background:tab===n.id?C.red:"transparent", color:tab===n.id?C.white:"rgba(255,255,255,0.55)",
+              border:"none", borderRadius:8, fontSize:14, fontWeight:500, cursor:"pointer",
+              marginBottom:3, textAlign:"left", transition:"all 0.15s",
+              boxShadow:tab===n.id?"0 2px 8px rgba(200,16,46,0.4)":"none"
+            }}>
+              <span style={{ fontSize:16 }}>{n.icon}</span>
+              {n.label}
+              {n.badge > 0 && (
+                <span style={{ marginLeft:"auto", background:C.gold, color:C.navy,
+                  borderRadius:10, fontSize:11, fontWeight:700, padding:"2px 8px" }}>
+                  {n.badge}
+                </span>
+              )}
+            </button>
+          ))}
+        </nav>
+        <div style={{ padding:"12px 10px", borderTop:"1px solid rgba(255,255,255,0.07)" }}>
+          <button onClick={onLogout} style={{ width:"100%", padding:"9px",
+            background:"rgba(255,255,255,0.06)", color:"rgba(255,255,255,0.5)",
+            border:"none", borderRadius:8, fontSize:13, cursor:"pointer" }}>← Sign Out</button>
+        </div>
+      </div>
+
+      <div style={{ flex:1, overflow:"auto", padding:28 }}>
+        {tab==="requests" && (
+          <SchedulerRequests
+            requests={requests} fields={fields} games={games} practices={practices}
+            upRequests={upRequests} upPractices={upPractices} />
+        )}
+        {tab==="calendar" && (
+          <FieldCalendarView fields={fields} blocked={blocked} games={games} practices={practices}
+            upBlocked={upBlocked} isScheduler />
+        )}
+      </div>
+    </div>
+  );
+}
+
+/* ─── SCHEDULER REQUESTS PANEL ───────────────────────────── */
+function SchedulerRequests({ requests, fields, games, practices, upRequests, upPractices }) {
+  const [filter,  setFilter]  = useState("pending");
+  const [modal,   setModal]   = useState(null);
+
+  const filtered = requests
+    .filter(r => filter==="all" || r.status===filter)
+    .sort((a,b) => b.id.localeCompare(a.id));
+
+  const handleDecision = async ({ req, decision, note, altFieldId, altFieldName, altDate, altStart, altEnd }) => {
+    const updated = requests.map(r => r.id!==req.id ? r : {
+      ...r,
+      status:        decision,
+      schedulerNote: note||"",
+      altFieldId:    altFieldId||"",
+      altFieldName:  altFieldName||"",
+      altDate:       altDate||"",
+      altStartTime:  altStart||"",
+      altEndTime:    altEnd||"",
+    });
+    await upRequests(updated);
+
+    // If approved: create a practice entry
+    if (decision === "approved") {
+      const practice = {
+        id:        uid(),
+        teamId:    req.teamId,    teamName:  req.teamName,
+        coachName: req.coachName, fieldId:   req.fieldId,
+        fieldName: req.fieldName, date:      req.date,
+        time:      req.startTime, ageGroup:  req.ageGroup,
+        notes:     req.notes||"", leagueId:  req.leagueId||"",
+      };
+      await upPractices([...practices, practice]);
+    }
+
+    // Email coach
+    if (req.coachEmail) {
+      const isAlt = decision==="denied" && (altFieldId||altDate);
+      await sendEmail({
+        to: req.coachEmail,
+        subject: decision==="approved"
+          ? `✅ Practice Confirmed — ${req.fieldName}`
+          : isAlt
+            ? `🔄 Practice Alternative Suggested — ${req.teamName}`
+            : `❌ Practice Request Denied — ${req.fieldName}`,
+        html: decision==="approved" ? `
+          <h2>Your practice has been confirmed! ✅</h2>
+          <p><strong>Field:</strong> ${req.fieldName}</p>
+          <p><strong>Date:</strong> ${new Date(req.date+"T12:00:00").toLocaleDateString("en-US",{weekday:"long",month:"long",day:"numeric"})}</p>
+          <p><strong>Time:</strong> ${req.startTime} – ${req.endTime}</p>
+          ${note ? `<p><strong>Note from scheduler:</strong> ${note}</p>` : ""}
+        ` : isAlt ? `
+          <h2>An alternative time has been suggested 🔄</h2>
+          <p>Your original request for <strong>${req.fieldName}</strong> on ${req.date} at ${req.startTime} was not available.</p>
+          <p><strong>Suggested alternative:</strong> ${altFieldName||req.fieldName} · ${altDate||req.date} · ${altStart}–${altEnd}</p>
+          ${note ? `<p><strong>Note:</strong> ${note}</p>` : ""}
+          <p>Please log in to accept or submit a new request.</p>
+        ` : `
+          <h2>Practice request denied ❌</h2>
+          <p>Your request for <strong>${req.fieldName}</strong> on ${req.date} at ${req.startTime} was not approved.</p>
+          ${note ? `<p><strong>Reason:</strong> ${note}</p>` : ""}
+          <p><a href="${window.location.origin}">Submit a new request →</a></p>
+        `,
+      });
+    }
+    setModal(null);
+  };
+
+  const counts = { pending: requests.filter(r=>r.status==="pending").length,
+                   approved: requests.filter(r=>r.status==="approved").length,
+                   denied: requests.filter(r=>r.status==="denied").length };
+
+  return (
+    <div>
+      <PageHeader title="Field Requests"
+        subtitle={`${counts.pending} pending · ${counts.approved} approved · ${counts.denied} denied`} />
+      <div style={{ display:"flex", gap:8, marginBottom:20 }}>
+        {[["pending","🟡 Pending"],["approved","✅ Approved"],["denied","❌ Denied"],["all","All"]].map(([v,l]) => (
+          <Chip key={v} active={filter===v} onClick={() => setFilter(v)}>{l}</Chip>
+        ))}
+      </div>
+
+      {filtered.length === 0
+        ? <EmptyState icon="📬" msg={filter==="pending" ? "No pending requests — you're all caught up! 🎉" : "No requests in this category."} />
+        : (
+          <div style={{ display:"flex", flexDirection:"column", gap:12 }}>
+            {filtered.map(r => {
+              const d = new Date(r.date+"T12:00:00");
+              const isPending = r.status === "pending";
+              return (
+                <div key={r.id} style={{ background:C.white, borderRadius:12, padding:"18px 20px",
+                  border:`1px solid ${C.border}`,
+                  borderLeft:`4px solid ${isPending?C.warn:r.status==="approved"?C.success:C.danger}` }}>
+                  <div style={{ display:"flex", justifyContent:"space-between", alignItems:"flex-start", gap:16 }}>
+                    <div style={{ flex:1 }}>
+                      <div style={{ display:"flex", gap:10, alignItems:"center", flexWrap:"wrap" }}>
+                        <span style={{ fontWeight:700, fontSize:15 }}>{r.teamName}</span>
+                        <span style={{ fontSize:11, background:C.red, color:"#fff",
+                          padding:"2px 7px", borderRadius:8 }}>{r.ageGroup}</span>
+                        <span style={{ fontSize:12, color:C.muted }}>via {r.coachName}</span>
+                      </div>
+                      <div style={{ fontSize:13, color:C.sub, marginTop:6 }}>
+                        📍 {r.fieldName} · {d.toLocaleDateString("en-US",{weekday:"short",month:"short",day:"numeric"})} · {r.startTime}–{r.endTime}
+                      </div>
+                      {r.notes && <div style={{ fontSize:12, color:C.muted, marginTop:4, fontStyle:"italic" }}>"{r.notes}"</div>}
+                      {r.schedulerNote && (
+                        <div style={{ fontSize:12, color:C.sub, marginTop:6 }}>💬 {r.schedulerNote}</div>
+                      )}
+                    </div>
+                    <div style={{ display:"flex", flexDirection:"column", gap:6, flexShrink:0 }}>
+                      {isPending && (
+                        <Btn onClick={() => setModal(r)}>Review →</Btn>
+                      )}
+                      {!isPending && (
+                        <span style={{ fontSize:11, padding:"4px 10px", borderRadius:10, fontWeight:700,
+                          background:r.status==="approved"?"#DCFCE7":"#FEE2E2",
+                          color:r.status==="approved"?C.success:C.danger }}>
+                          {r.status.toUpperCase()}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )
+      }
+
+      {modal && (
+        <Modal title="Review Practice Request" onClose={() => setModal(null)}>
+          <ReviewModal req={modal} fields={fields} onDecide={handleDecision} onClose={() => setModal(null)} />
+        </Modal>
+      )}
+    </div>
+  );
+}
+
+function ReviewModal({ req, fields, onDecide, onClose }) {
+  const [decision, setDecision] = useState("approved");
+  const [note,     setNote]     = useState("");
+  const [altField, setAltField] = useState("");
+  const [altDate,  setAltDate]  = useState("");
+  const [altStart, setAltStart] = useState("");
+  const [altEnd,   setAltEnd]   = useState("");
+
+  const altFieldObj = fields.find(f => f.id === altField);
+
+  return (
+    <div style={{ display:"flex", flexDirection:"column", gap:16 }}>
+      {/* Request summary */}
+      <div style={{ padding:"12px 14px", background:C.bg, borderRadius:10 }}>
+        <div style={{ fontWeight:700, fontSize:14, marginBottom:6 }}>{req.teamName} · {req.ageGroup}</div>
+        <div style={{ fontSize:13, color:C.sub }}>📍 {req.fieldName}</div>
+        <div style={{ fontSize:13, color:C.sub }}>
+          {new Date(req.date+"T12:00:00").toLocaleDateString("en-US",{weekday:"long",month:"long",day:"numeric"})}
+          &nbsp;· {req.startTime}–{req.endTime}
+        </div>
+        {req.notes && <div style={{ fontSize:12, color:C.muted, marginTop:4, fontStyle:"italic" }}>"{req.notes}"</div>}
+      </div>
+
+      {/* Decision */}
+      <div>
+        <Label>DECISION</Label>
+        <div style={{ display:"flex", gap:8, marginTop:8 }}>
+          {[["approved","✅ Approve"],["denied","❌ Deny"]].map(([v,l]) => (
+            <button key={v} onClick={() => setDecision(v)} style={{
+              flex:1, padding:"10px", border:`1px solid ${decision===v?(v==="approved"?C.success:C.danger):C.border}`,
+              background:decision===v?(v==="approved"?"#DCFCE7":"#FEE2E2"):C.white,
+              color:decision===v?(v==="approved"?C.success:C.danger):C.sub,
+              borderRadius:8, fontSize:14, fontWeight:700, cursor:"pointer"
+            }}>{l}</button>
+          ))}
+        </div>
+      </div>
+
+      <FInput label="Note to Coach (optional)" value={note}
+        onChange={e => setNote(e.target.value)}
+        placeholder={decision==="denied" ? "e.g. Field reserved for travel team that day" : "e.g. See you there! Cones will be set up."} />
+
+      {/* Alternative suggestion (only when denying) */}
+      {decision === "denied" && (
+        <div style={{ padding:"12px 14px", background:"#EEF2FF", border:"1px solid #C7D2FE",
+          borderRadius:10 }}>
+          <div style={{ fontSize:12, fontWeight:700, color:"#4338CA", marginBottom:10 }}>
+            🔄 SUGGEST AN ALTERNATIVE (OPTIONAL)
+          </div>
+          <div style={{ display:"flex", flexDirection:"column", gap:10 }}>
+            <div>
+              <Label>ALTERNATIVE FIELD</Label>
+              <select value={altField} onChange={e => setAltField(e.target.value)} style={{
+                width:"100%", padding:"8px 10px", border:`1px solid ${C.border}`,
+                borderRadius:8, fontSize:13, marginTop:6, outline:"none",
+                fontFamily:"DM Sans,sans-serif", background:C.white }}>
+                <option value="">— Same field, different time —</option>
+                {fields.filter(f=>f.id!==req.fieldId).map(f => (
+                  <option key={f.id} value={f.id}>{f.name} · {f.location}</option>
+                ))}
+              </select>
+            </div>
+            <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr 1fr", gap:8 }}>
+              <FInput label="Alt Date" type="date" value={altDate} onChange={e=>setAltDate(e.target.value)} />
+              <FInput label="Start" value={altStart} onChange={e=>setAltStart(e.target.value)} placeholder={req.startTime} />
+              <FInput label="End"   value={altEnd}   onChange={e=>setAltEnd(e.target.value)}   placeholder={req.endTime} />
+            </div>
+          </div>
+        </div>
+      )}
+
+      <div style={{ display:"flex", gap:10, marginTop:4 }}>
+        <Btn onClick={() => onDecide({
+          req, decision, note,
+          altFieldId:   altField,
+          altFieldName: altFieldObj?.name||"",
+          altDate, altStart, altEnd
+        })} full>Send Decision</Btn>
         <Btn onClick={onClose} outline>Cancel</Btn>
       </div>
     </div>
