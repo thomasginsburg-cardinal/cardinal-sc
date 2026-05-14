@@ -1242,18 +1242,47 @@ function ScheduleViewer({ games, practices = [], blocked = [], fields = [], upGa
             {fields.length === 0
               ? <div style={{ fontSize:13, color:C.muted, fontStyle:"italic" }}>No fields configured</div>
               : fields.map(f => {
-                  const st = fieldStatusForDate(f.id, date);
+                  const st       = fieldStatusForDate(f.id, date);
+                  const fieldEvts = evts.filter(x => x.fieldId === f.id)
+                    .sort((a,b) => (a.time||"").localeCompare(b.time||""));
                   return (
-                    <div key={f.id} style={{ display:"flex", justifyContent:"space-between",
-                      alignItems:"center", padding:"7px 0", borderBottom:`1px solid ${C.border}` }}>
-                      <div>
-                        <div style={{ fontSize:13, fontWeight:500, color:C.text }}>{f.name}</div>
-                        <div style={{ fontSize:11, color:C.muted }}>{f.location}</div>
+                    <div key={f.id} style={{ padding:"10px 0", borderBottom:`1px solid ${C.border}` }}>
+                      <div style={{ display:"flex", justifyContent:"space-between", alignItems:"center" }}>
+                        <div>
+                          <div style={{ fontSize:13, fontWeight:600, color:C.text }}>{f.name}</div>
+                          <div style={{ fontSize:11, color:C.muted }}>{f.location}</div>
+                        </div>
+                        <span style={{ fontSize:12, padding:"3px 10px", borderRadius:10, fontWeight:700,
+                          background:`${st.color}18`, color:st.color, flexShrink:0, marginLeft:8 }}>
+                          {st.label} {st.tip}
+                        </span>
                       </div>
-                      <span style={{ fontSize:12, padding:"3px 10px", borderRadius:10, fontWeight:700,
-                        background:`${st.color}18`, color:st.color, flexShrink:0, marginLeft:8 }}>
-                        {st.label} {st.tip}
-                      </span>
+                      {fieldEvts.length > 0 && (
+                        <div style={{ marginTop:7, paddingLeft:8,
+                          borderLeft:`3px solid ${st.color}` }}>
+                          {fieldEvts.map(x => (
+                            <div key={x.id} style={{ fontSize:12, color:C.sub,
+                              padding:"3px 0", display:"flex", alignItems:"center", gap:6 }}>
+                              <span>{x._type==="game" ? "⚽" : "🏃"}</span>
+                              <span style={{ fontWeight:600, color:C.text }}>
+                                {x._type==="game"
+                                  ? `${x.homeTeamName||x.reason}${x.awayTeamName ? ` vs ${x.awayTeamName}` : ""}`
+                                  : x.teamName||x.reason}
+                              </span>
+                              {x.ageGroup && (
+                                <span style={{ fontSize:10, padding:"1px 5px", borderRadius:6,
+                                  background:x._type==="game"?C.red:"#DCFCE7",
+                                  color:x._type==="game"?C.white:C.success, fontWeight:700 }}>
+                                  {x.ageGroup}
+                                </span>
+                              )}
+                              <span style={{ color:C.muted, marginLeft:"auto", whiteSpace:"nowrap" }}>
+                                {x.time||""}{x.endTime ? `–${x.endTime}` : ""}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
                     </div>
                   );
                 })
