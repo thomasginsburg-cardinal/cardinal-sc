@@ -342,6 +342,7 @@ export default function App() {
   if (!user) return <LoginScreen {...common} onLogin={setUser} />;
   if (user.role === "admin")     return <AdminDashboard     {...common} user={user} onLogout={() => setUser(null)} />;
   if (user.role === "scheduler") return <SchedulerDashboard {...common} user={user} onLogout={() => setUser(null)} />;
+  if (user.role === "staff") return <StaffDashboard {...common} user={user} onLogout={() => setUser(null)} />;
   return <CoachDashboard {...common} user={user} onLogout={() => setUser(null)} />;
 }
 
@@ -357,6 +358,8 @@ function LoginScreen({ users, teams, onLogin }) {
     if (admin) { onLogin(admin); return; }
     const scheduler = users.find(u => u.role === "scheduler" && u.pin === pin);
     if (scheduler) { onLogin(scheduler); return; }
+    const staff = users.find(u => u.role === "staff" && u.pin === pin);
+if (staff) { onLogin(staff); return; }
     const team = teams.find(t => t.pin === pin);
     if (team) {
       onLogin({ id:"coach-"+team.id, name:team.coachName||"Coach", role:"coach",
@@ -2389,6 +2392,145 @@ function UserForm({ initial, onSave, onClose }) {
   );
 }
 
+/* ═══════════════════════════════════════════════════════════
+   STAFF DASHBOARD  (full access minus user management)
+═══════════════════════════════════════════════════════════ */
+function StaffDashboard(props) {
+  const { onLogout, teams, fields, games, practices, leagues, requests,
+          upTeams, upFields, upGames, upBlocked, upPractices, upLeagues,
+          upRequests, user } = props;
+  const [tab, setTab] = useState("teams");
+  const [activeLeagueId, setActiveLeagueId] = useState(leagues[0]?.id || "");
+
+  const effectiveId  = activeLeagueId || leagues[0]?.id || "";
+  const activeLeague = leagues.find(l => l.id === effectiveId) || leagues[0] || null;
+
+  const leagueTeams     = teams.filter(t => t.leagueId === effectiveId);
+  const leagueGames     = games.filter(g => g.leagueId === effectiveId);
+  const leaguePractices = practices.filter(p => p.leagueId === effectiveId);
+
+  const staffUpTeams     = async v => upTeams([...teams.filter(t => t.leagueId !== effectiveId), ...v]);
+  const staffUpGames     = async v => upGames([...games.filter(g => g.leagueId !== effectiveId), ...v]);
+  const staffUpPractices = async v => upPractices([...practices.filter(p => p.leagueId !== effectiveId), ...v]);
+
+  const staffProps = {
+    ...props,
+    teams:       leagueTeams,
+    games:       leagueGames,
+    practices:   leaguePractices,
+    upTeams:     staffUpTeams,
+    upGames:     staffUpGames,
+    upPractices: staffUpPractices,
+    activeLeagueId: effectiveId,
+    activeLeague,
+  };
+
+  const NAV = [
+    { id:"teams",     icon:"👥", label:"Teams" },
+    { id:"fields",    icon:"🏟️", label:"Fields" },
+    { id:"schedule",  icon:"📅", label:"Schedule" },
+    { id:"generator", icon:"⚡", label:"Generator" },
+    { id:"practices", icon:"🏃", label:"Practices" },
+    { id:"requests",  icon:"📬", label:"Field Requests" },
+    { id:"leagues",   icon:"🏆", label:"Leagues" },
+  ];
+
+  const pendingReqs = requests.filter(r => r.status === "pending");
+  const stats = [
+    { label:"Teams",   value:leagueTeams.length },
+    { label:"Fields",  value:fields.length },
+    { label:"Games",   value:leagueGames.length },
+    { label:"Pending", value:pendingReqs.length, highlight: pendingReqs.length > 0 },
+  ];
+
+  return (
+    <div style={{ display:"flex", height:"100vh", fontFamily:"DM Sans,sans-serif", background:C.bg }}>
+      <GFont />
+      <div style={{ width:220, background:C.navy, display:"flex", flexDirection:"column",
+        flexShrink:0, boxShadow:"4px 0 20px rgba(0,0,0,0.2)" }}>
+        <div style={{ padding:"18px 18px 14px", borderBottom:"1px solid rgba(255,255,255,0.07)" }}>
+          <div style={{ display:"flex", alignItems:"center", gap:10, marginBottom:12 }}>
+            <div style={{ width:38, height:38, borderRadius:"50%", background:"#4F46E5",
+              display:"flex", alignItems:"center", justifyContent:"center", fontSize:18,
+              flexShrink:0 }}>⭐</div>
+            <div>
+              <div style={{ fontFamily:"Oswald,sans-serif", color:C.white, fontWeight:600, fontSize:14 }}>
+                CARDINAL SC
+              </div>
+              <div style={{ color:"#A5B4FC", fontSize:11, fontWeight:600, letterSpacing:1 }}>
+                {user.name.toUpperCase()}
+              </div>
+            </div>
+          </div>
+          <select value={effectiveId}
+            onChange={e => { setActiveLeagueId(e.target.value); setTab("teams"); }}
+            style={{ width:"100%", padding:"8px 10px", background:"rgba(255,255,255,0.1)",
+              color:C.white, border:"1px solid rgba(255,255,255,0.2)", borderRadius:8,
+              fontSize:13, fontWeight:600, outline:"none", cursor:"pointer",
+              fontFamily:"DM Sans,sans-serif" }}>
+            {leagues.map(l => (
+              <option key={l.id} value={l.id} style={{ background:C.navy, color:C.white }}>
+                {l.sport==="futsal"?"🏟️":"⚽"} {l.name}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <nav style={{ flex:1, padding:"14px 10px" }}>
+          {NAV.map(n => (
+            <button key={n.id} onClick={() => setTab(n.id)} style={{
+              width:"100%", display:"flex", alignItems:"center", gap:10, padding:"10px 12px",
+              background: tab===n.id ? C.red : "transparent",
+              color: tab===n.id ? C.white : "rgba(255,255,255,0.55)",
+              border:"none", borderRadius:8, fontSize:14, fontWeight:500,
+              cursor:"pointer", marginBottom:3, textAlign:"left",
+              boxShadow: tab===n.id ? "0 2px 8px rgba(200,16,46,0.4)" : "none",
+              transition:"all 0.15s",
+            }}>
+              <span style={{ fontSize:16 }}>{n.icon}</span>
+              {n.label}
+              {n.id==="requests" && pendingReqs.length > 0 && (
+                <span style={{ marginLeft:"auto", background:C.gold, color:C.navy,
+                  borderRadius:10, fontSize:11, fontWeight:700, padding:"2px 7px" }}>
+                  {pendingReqs.length}
+                </span>
+              )}
+            </button>
+          ))}
+        </nav>
+
+        <div style={{ padding:"14px", borderTop:"1px solid rgba(255,255,255,0.07)",
+          borderBottom:"1px solid rgba(255,255,255,0.07)" }}>
+          {stats.map(s => (
+            <div key={s.label} style={{ display:"flex", justifyContent:"space-between",
+              padding:"4px 0", fontSize:12 }}>
+              <span style={{ color:"rgba(255,255,255,0.4)" }}>{s.label}</span>
+              <span style={{ color: s.highlight ? C.gold : C.white, fontWeight:600 }}>{s.value}</span>
+            </div>
+          ))}
+        </div>
+
+        <div style={{ padding:"12px 10px" }}>
+          <button onClick={onLogout} style={{ width:"100%", padding:"9px",
+            background:"rgba(255,255,255,0.06)", color:"rgba(255,255,255,0.5)",
+            border:"none", borderRadius:8, fontSize:13, cursor:"pointer" }}>
+            ← Sign Out
+          </button>
+        </div>
+      </div>
+
+      <div style={{ flex:1, overflow:"auto", padding:28 }}>
+        {tab==="teams"     && <TeamsManager    {...staffProps} />}
+        {tab==="fields"    && <FieldsManager   {...staffProps} />}
+        {tab==="schedule"  && <ScheduleViewer  {...staffProps} />}
+        {tab==="generator" && <ScheduleGenerator {...staffProps} onDone={() => setTab("schedule")} />}
+        {tab==="practices" && <PracticesAdmin  {...staffProps} />}
+        {tab==="requests"  && <RequestsAdmin   {...staffProps} />}
+        {tab==="leagues"   && <LeaguesManager  {...props} />}
+      </div>
+    </div>
+  );
+}
 /* ═══════════════════════════════════════════════════════════
    SCHEDULER DASHBOARD
 ═══════════════════════════════════════════════════════════ */
