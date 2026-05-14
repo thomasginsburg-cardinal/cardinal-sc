@@ -429,8 +429,8 @@ const pill = { background:"#E8ECF0", padding:"1px 6px", borderRadius:4, fontFami
    ADMIN DASHBOARD
 ═══════════════════════════════════════════════════════════ */
 function AdminDashboard(props) {
-  const { onLogout, teams, fields, games, practices, leagues,
-          upTeams, upGames, upPractices, users, upUsers, user } = props;
+  const { onLogout, teams, fields, games, practices, leagues, requests,
+        upTeams, upGames, upPractices, users, upUsers, user } = props;
   const [tab, setTab] = useState("teams");
   const [activeLeagueId, setActiveLeagueId] = useState(leagues[0]?.id || "");
   const [pinModal, setPinModal] = useState(false);
