@@ -1130,17 +1130,36 @@ function ScheduleViewer({ games, practices = [], blocked = [], fields = [], upGa
 
   // ── Field availability for a given date ──────────────────
   const fieldStatusForDate = (fieldId, date) => {
-    const cap = fields.find(f=>f.id===fieldId)?.practiceCapacity ?? 2;
+    const cap  = fields.find(f=>f.id===fieldId)?.practiceCapacity ?? 2;
     const dayB = blocked.filter(b => b.fieldId===fieldId && b.date===date);
-    if (dayB.some(b => b.type==="full" || !b.startTime)) return { label:"🚫", color:C.danger, tip:"Blocked" };
+
+    if (dayB.some(b => b.type==="full" || !b.startTime))
+      return { label:"🚫", color:C.danger, tip:"Blocked" };
+
     const hasGame = dayB.some(b=>b.eventType==="game"||b.eventType==="unavailable") ||
                     games.some(g=>g.fieldId===fieldId && g.date===date);
     if (hasGame) return { label:"⚽", color:C.warn, tip:"Game" };
-    const pracUsed = dayB.filter(b=>b.eventType==="practice").length +
-                     practices.filter(p=>p.fieldId===fieldId && p.date===date).length;
-    if (pracUsed === 0) return { label:"✅", color:C.success, tip:"Open" };
-    if (pracUsed < cap) return { label:"⚡", color:"#8B5CF6", tip:`${pracUsed}/${cap} slots` };
-    return { label:"⚠️", color:C.warn, tip:`Full (${pracUsed}/${cap})` };
+
+    // Build list of practice windows {start, end} in minutes
+    const windows = [
+      ...dayB
+        .filter(b => b.eventType==="practice" && b.startTime && b.endTime)
+        .map(b => ({ s: timeToMin(b.startTime), e: timeToMin(b.endTime) })),
+      ...practices
+        .filter(p => p.fieldId===fieldId && p.date===date && p.time)
+        .map(p => ({ s: timeToMin(p.time), e: timeToMin(p.time) + 60 })),
+    ];
+
+    if (windows.length === 0) return { label:"✅", color:C.success, tip:"Open" };
+
+    // Peak concurrent occupancy — check at each unique start time
+    const peakUsed = Math.max(...windows.map(w =>
+      windows.filter(o => o.s < w.e && o.e > w.s).length
+    ));
+
+    if (peakUsed <= 0)  return { label:"✅", color:C.success,  tip:"Open" };
+    if (peakUsed < cap) return { label:"⚡", color:"#8B5CF6",  tip:`${peakUsed}/${cap} slots` };
+    return                     { label:"⚠️", color:C.warn,     tip:`Full (${peakUsed}/${cap})` };
   };
 
   // ── Delete helpers ────────────────────────────────────────
