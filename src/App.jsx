@@ -1076,203 +1076,386 @@ function FieldForm({ initial, onSave, onClose, activeLeague }) {
 
 
 /* ═══════════════════════════════════════════════════════════
-   SCHEDULE VIEWER  (games + practices unified)
+   SCHEDULE VIEWER  — Calendar + Day Detail + List
 ═══════════════════════════════════════════════════════════ */
-function ScheduleViewer({ games, practices = [], blocked = [], upGames, upPractices, upBlocked }) {
+function ScheduleViewer({ games, practices = [], blocked = [], fields = [], upGames, upPractices, upBlocked }) {
+  const today      = new Date().toISOString().split("T")[0];
+  const [view,     setView]     = useState("calendar");
+  const [selDate,  setSelDate]  = useState(today);
+  const [calYear,  setCalYear]  = useState(new Date().getFullYear());
+  const [calMonth, setCalMonth] = useState(new Date().getMonth()); // 0-indexed
+  // List-view filters
   const [filterType,   setFilterType]   = useState("all");
   const [filterAG,     setFilterAG]     = useState("All");
-  const [filterStatus, setFilterStatus] = useState("All");
   const [search,       setSearch]       = useState("");
 
-  // Pull blocked entries that represent imported schedule events
-  const importedBlocked = blocked.filter(b =>
-    (b.eventType === "game" || b.eventType === "practice") && b.type === "window"
-  );
+  // ── Normalise all sources into one array ─────────────────
+  const importedBlocked = blocked.filter(b => b.eventType === "game" || b.eventType === "practice");
 
-  // Normalise all three sources into a unified list
-  const allItems = [
+  const allEvents = [
     ...games.map(g => ({ ...g, _type:"game", _source:"app" })),
     ...practices.map(p => ({ ...p, _type:"practice", _source:"app", status:"confirmed" })),
     ...importedBlocked.map(b => ({
-      id:        b.id,
-      _type:     b.eventType,
-      _source:   "imported",
-      date:      b.date,
-      time:      b.startTime,
-      endTime:   b.endTime,
-      fieldName: b.fieldName || "",
-      fieldId:   b.fieldId,
-      reason:    b.reason,
-      ageGroup:  b.reason?.match(/^(U\d+)/i)?.[1]?.toUpperCase() || "",
-      status:    b.eventType === "game" ? "scheduled" : "confirmed",
-      // parse "Team A vs Team B" for games, plain name for practices
-      teamName:       b.eventType === "practice" ? b.reason : "",
-      homeTeamName:   b.eventType === "game" ? (b.reason?.split(/\s+vs\.?\s+/i)[0]?.trim() || b.reason) : "",
-      awayTeamName:   b.eventType === "game" ? (b.reason?.split(/\s+vs\.?\s+/i)[1]?.trim() || "") : "",
+      id: b.id, _type: b.eventType, _source:"imported",
+      date: b.date, time: b.startTime, endTime: b.endTime,
+      fieldId: b.fieldId, fieldName: b.fieldName||"",
+      reason: b.reason, status: b.eventType==="game" ? "scheduled" : "confirmed",
+      ageGroup: b.reason?.match(/^(U\d+)/i)?.[1]?.toUpperCase() || "",
+      teamName:     b.eventType==="practice" ? b.reason : "",
+      homeTeamName: b.eventType==="game" ? (b.reason?.split(/\s+vs\.?\s+/i)[0]?.trim()||b.reason) : "",
+      awayTeamName: b.eventType==="game" ? (b.reason?.split(/\s+vs\.?\s+/i)[1]?.trim()||"") : "",
     })),
   ];
 
-  const ageGroups = [...new Set(allItems.map(x => x.ageGroup).filter(Boolean))].sort();
+  const eventsOnDate = (d) => allEvents.filter(x => x.date === d);
 
-  const filtered = allItems
+  // ── Calendar helpers ──────────────────────────────────────
+  const prevMonth = () => { if (calMonth===0){setCalMonth(11);setCalYear(y=>y-1);}else setCalMonth(m=>m-1); };
+  const nextMonth = () => { if (calMonth===11){setCalMonth(0);setCalYear(y=>y+1);}else setCalMonth(m=>m+1); };
+
+  const buildCalGrid = () => {
+    const firstDay = new Date(calYear, calMonth, 1).getDay();
+    const daysInMonth = new Date(calYear, calMonth+1, 0).getDate();
+    const cells = [];
+    for (let i=0; i<firstDay; i++) cells.push(null);
+    for (let d=1; d<=daysInMonth; d++) {
+      const iso = `${calYear}-${String(calMonth+1).padStart(2,"0")}-${String(d).padStart(2,"0")}`;
+      cells.push(iso);
+    }
+    return cells;
+  };
+
+  const MONTHS = ["January","February","March","April","May","June","July","August","September","October","November","December"];
+  const DAYS   = ["Sun","Mon","Tue","Wed","Thu","Fri","Sat"];
+
+  // ── Field availability for a given date ──────────────────
+  const fieldStatusForDate = (fieldId, date) => {
+    const cap = fields.find(f=>f.id===fieldId)?.practiceCapacity ?? 2;
+    const dayB = blocked.filter(b => b.fieldId===fieldId && b.date===date);
+    if (dayB.some(b => b.type==="full" || !b.startTime)) return { label:"🚫", color:C.danger, tip:"Blocked" };
+    const hasGame = dayB.some(b=>b.eventType==="game"||b.eventType==="unavailable") ||
+                    games.some(g=>g.fieldId===fieldId && g.date===date);
+    if (hasGame) return { label:"⚽", color:C.warn, tip:"Game" };
+    const pracUsed = dayB.filter(b=>b.eventType==="practice").length +
+                     practices.filter(p=>p.fieldId===fieldId && p.date===date).length;
+    if (pracUsed === 0) return { label:"✅", color:C.success, tip:"Open" };
+    if (pracUsed < cap) return { label:"⚡", color:"#8B5CF6", tip:`${pracUsed}/${cap} slots` };
+    return { label:"⚠️", color:C.warn, tip:`Full (${pracUsed}/${cap})` };
+  };
+
+  // ── Delete helpers ────────────────────────────────────────
+  const delGame     = async id => { if(window.confirm("Remove game?"))     await upGames(games.filter(g=>g.id!==id)); };
+  const delPractice = async id => { if(window.confirm("Remove practice?")) await upPractices(practices.filter(p=>p.id!==id)); };
+  const delImported = async id => { if(window.confirm("Remove entry?"))    await upBlocked(blocked.filter(b=>b.id!==id)); };
+
+  // ── Export ────────────────────────────────────────────────
+  const exportCSV = () => {
+    const rows=[["Type","Source","Date","Time","Age","Team/Home","Opponent/Coach","Field","Status"]];
+    allEvents.sort((a,b)=>a.date.localeCompare(b.date)).forEach(x=>{
+      rows.push([x._type==="game"?"Game":"Practice",x._source==="imported"?"Imported":"App",
+        x.date,x.time||"",x.ageGroup||"",
+        x._type==="game"?x.homeTeamName:x.teamName,
+        x._type==="game"?x.awayTeamName:(x.coachName||""),
+        x.fieldName||"",x.status||""]);
+    });
+    const csv=rows.map(r=>r.map(c=>`"${String(c||"").replace(/"/g,'""')}"`).join(",")).join("\n");
+    const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([csv],{type:"text/csv"}));
+    a.download="schedule.csv";a.click();
+  };
+
+  const sColor  = s => s==="scheduled"||s==="confirmed"?"#DCFCE7":s==="rescheduled"?"#FEF3C7":s==="cancelled"?"#FEE2E2":"#F3F4F6";
+  const sTColor = s => s==="scheduled"||s==="confirmed"?C.success:s==="rescheduled"?C.warn:s==="cancelled"?C.danger:C.muted;
+  const ageGroups = [...new Set(allEvents.map(x=>x.ageGroup).filter(Boolean))].sort();
+
+  // ── Day detail panel ─────────────────────────────────────
+  const DayDetail = ({ date }) => {
+    const evts = eventsOnDate(date).sort((a,b)=>(a.time||"").localeCompare(b.time||""));
+    const d    = new Date(date+"T12:00:00");
+    const isToday = date === today;
+    return (
+      <div style={{ background:C.white, borderRadius:12, border:`1px solid ${C.border}`,
+        overflow:"hidden", marginTop:16 }}>
+        {/* Day header */}
+        <div style={{ padding:"14px 20px", background: isToday ? C.navy : C.bg,
+          borderBottom:`1px solid ${C.border}`, display:"flex", justifyContent:"space-between", alignItems:"center" }}>
+          <div>
+            <span style={{ fontFamily:"Oswald,sans-serif", fontSize:20, fontWeight:700,
+              color: isToday ? C.white : C.navy }}>
+              {d.toLocaleDateString("en-US",{weekday:"long",month:"long",day:"numeric"})}
+            </span>
+            {isToday && <span style={{ marginLeft:10, fontSize:11, background:C.gold, color:C.navy,
+              padding:"2px 8px", borderRadius:10, fontWeight:700 }}>TODAY</span>}
+          </div>
+          <span style={{ fontSize:13, color: isToday?"rgba(255,255,255,0.6)":C.muted }}>
+            {evts.length} event{evts.length!==1?"s":""}
+          </span>
+        </div>
+
+        <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr", gap:0 }}>
+          {/* Events list */}
+          <div style={{ padding:"16px 20px", borderRight:`1px solid ${C.border}` }}>
+            <div style={{ fontSize:11, fontWeight:700, color:C.muted, letterSpacing:0.8, marginBottom:12 }}>
+              EVENTS
+            </div>
+            {evts.length === 0
+              ? <div style={{ fontSize:13, color:C.muted, fontStyle:"italic" }}>Nothing scheduled</div>
+              : evts.map(x => {
+                  const isGame = x._type === "game";
+                  const isImp  = x._source === "imported";
+                  return (
+                    <div key={x.id} style={{ display:"flex", justifyContent:"space-between",
+                      alignItems:"flex-start", padding:"9px 0", borderBottom:`1px solid ${C.border}` }}>
+                      <div style={{ flex:1, minWidth:0 }}>
+                        <div style={{ display:"flex", alignItems:"center", gap:6, flexWrap:"wrap" }}>
+                          <span style={{ fontSize:14 }}>{isGame?"⚽":"🏃"}</span>
+                          <span style={{ fontSize:13, fontWeight:600, color:C.text }}>
+                            {isGame
+                              ? `${x.homeTeamName||x.reason} vs ${x.awayTeamName||""}`
+                              : x.teamName||x.reason}
+                          </span>
+                          {x.ageGroup && (
+                            <span style={{ fontSize:10, padding:"1px 6px", borderRadius:8,
+                              background:isGame?C.red:"#DCFCE7",
+                              color:isGame?C.white:C.success, fontWeight:700 }}>{x.ageGroup}</span>
+                          )}
+                          {isImp && <span style={{ fontSize:10, padding:"1px 6px", borderRadius:8,
+                            background:"#EDE9FE", color:"#6D28D9", fontWeight:600 }}>IMPORTED</span>}
+                        </div>
+                        <div style={{ fontSize:12, color:C.muted, marginTop:3 }}>
+                          {x.time||"—"}{x.endTime?`–${x.endTime}`:""} · 📍 {x.fieldName||"—"}
+                        </div>
+                      </div>
+                      <button onClick={() => isImp?delImported(x.id):isGame?delGame(x.id):delPractice(x.id)}
+                        style={{ background:"none", border:"none", cursor:"pointer",
+                          color:C.muted, fontSize:14, marginLeft:8, flexShrink:0 }}>✕</button>
+                    </div>
+                  );
+                })
+            }
+          </div>
+
+          {/* Field availability */}
+          <div style={{ padding:"16px 20px" }}>
+            <div style={{ fontSize:11, fontWeight:700, color:C.muted, letterSpacing:0.8, marginBottom:12 }}>
+              FIELD AVAILABILITY
+            </div>
+            {fields.length === 0
+              ? <div style={{ fontSize:13, color:C.muted, fontStyle:"italic" }}>No fields configured</div>
+              : fields.map(f => {
+                  const st = fieldStatusForDate(f.id, date);
+                  return (
+                    <div key={f.id} style={{ display:"flex", justifyContent:"space-between",
+                      alignItems:"center", padding:"7px 0", borderBottom:`1px solid ${C.border}` }}>
+                      <div>
+                        <div style={{ fontSize:13, fontWeight:500, color:C.text }}>{f.name}</div>
+                        <div style={{ fontSize:11, color:C.muted }}>{f.location}</div>
+                      </div>
+                      <span style={{ fontSize:12, padding:"3px 10px", borderRadius:10, fontWeight:700,
+                        background:`${st.color}18`, color:st.color, flexShrink:0, marginLeft:8 }}>
+                        {st.label} {st.tip}
+                      </span>
+                    </div>
+                  );
+                })
+            }
+          </div>
+        </div>
+      </div>
+    );
+  };
+
+  // ── Calendar view ─────────────────────────────────────────
+  const CalendarView = () => {
+    const cells = buildCalGrid();
+    return (
+      <div>
+        {/* Month nav */}
+        <div style={{ display:"flex", alignItems:"center", justifyContent:"space-between",
+          marginBottom:16, background:C.white, padding:"14px 20px",
+          borderRadius:12, border:`1px solid ${C.border}` }}>
+          <button onClick={prevMonth} style={{ background:"none", border:`1px solid ${C.border}`,
+            borderRadius:8, padding:"6px 14px", cursor:"pointer", fontSize:14, color:C.sub }}>←</button>
+          <span style={{ fontFamily:"Oswald,sans-serif", fontSize:20, fontWeight:700, color:C.navy }}>
+            {MONTHS[calMonth]} {calYear}
+          </span>
+          <button onClick={nextMonth} style={{ background:"none", border:`1px solid ${C.border}`,
+            borderRadius:8, padding:"6px 14px", cursor:"pointer", fontSize:14, color:C.sub }}>→</button>
+        </div>
+
+        {/* Day labels */}
+        <div style={{ display:"grid", gridTemplateColumns:"repeat(7,1fr)", gap:4, marginBottom:4 }}>
+          {DAYS.map(d => (
+            <div key={d} style={{ textAlign:"center", fontSize:11, fontWeight:700,
+              color:C.muted, letterSpacing:0.8, padding:"4px 0" }}>{d}</div>
+          ))}
+        </div>
+
+        {/* Calendar grid */}
+        <div style={{ display:"grid", gridTemplateColumns:"repeat(7,1fr)", gap:4 }}>
+          {cells.map((iso, i) => {
+            if (!iso) return <div key={`empty-${i}`} />;
+            const evts  = eventsOnDate(iso);
+            const gCnt  = evts.filter(x=>x._type==="game").length;
+            const pCnt  = evts.filter(x=>x._type==="practice").length;
+            const isT   = iso === today;
+            const isSel = iso === selDate;
+            return (
+              <div key={iso} onClick={() => setSelDate(iso)}
+                style={{ minHeight:72, padding:"6px 8px", borderRadius:10, cursor:"pointer",
+                  border:`2px solid ${isSel?C.red:isT?C.navy:C.border}`,
+                  background: isSel?"#FFF0F3": isT?"#F0F4FF": C.white,
+                  transition:"all 0.1s" }}>
+                <div style={{ fontWeight:700, fontSize:13,
+                  color: isT?C.navy: isSel?C.red: C.text, marginBottom:4 }}>
+                  {parseInt(iso.split("-")[2])}
+                </div>
+                {gCnt > 0 && (
+                  <div style={{ fontSize:11, color:C.red, fontWeight:600, marginBottom:2 }}>
+                    ⚽ {gCnt} game{gCnt!==1?"s":""}
+                  </div>
+                )}
+                {pCnt > 0 && (
+                  <div style={{ fontSize:11, color:C.success, fontWeight:600 }}>
+                    🏃 {pCnt} practice{pCnt!==1?"s":""}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+
+        {/* Day detail */}
+        <DayDetail date={selDate} />
+      </div>
+    );
+  };
+
+  // ── List view ─────────────────────────────────────────────
+  const ListItems = allEvents
     .filter(x => filterType==="all" || x._type===filterType)
     .filter(x => filterAG==="All" || x.ageGroup===filterAG)
-    .filter(x => filterStatus==="All" || x.status===filterStatus)
     .filter(x => {
       if (!search) return true;
       const q = search.toLowerCase();
       return (x.homeTeamName||"").toLowerCase().includes(q) ||
              (x.awayTeamName||"").toLowerCase().includes(q) ||
              (x.teamName||"").toLowerCase().includes(q) ||
-             (x.coachName||"").toLowerCase().includes(q) ||
              (x.reason||"").toLowerCase().includes(q);
     })
     .sort((a,b) => a.date!==b.date ? a.date.localeCompare(b.date) : (a.time||"").localeCompare(b.time||""));
 
-  const delGame = async (id) => {
-    if (window.confirm("Remove this game?"))
-      await upGames(games.filter(g => g.id!==id));
-  };
-  const delPractice = async (id) => {
-    if (window.confirm("Remove this practice?"))
-      await upPractices(practices.filter(p => p.id!==id));
-  };
-  const delImported = async (id) => {
-    if (window.confirm("Remove this imported entry?"))
-      await upBlocked(blocked.filter(b => b.id!==id));
-  };
-
-  const exportCSV = () => {
-    const rows = [["Type","Source","Date","Day","Time","Age Group","Team / Home","Opponent / Coach","Field","Status"]];
-    filtered.forEach(x => {
-      const d = new Date(x.date+"T12:00:00");
-      rows.push([
-        x._type==="game" ? "Game" : "Practice",
-        x._source==="imported" ? "Imported" : "App",
-        x.date,
-        d.toLocaleDateString("en-US",{weekday:"long"}),
-        x.time||"", x.ageGroup||"",
-        x._type==="game" ? x.homeTeamName : x.teamName,
-        x._type==="game" ? x.awayTeamName : (x.coachName||""),
-        x.fieldName||"", x.status||"",
-      ]);
-    });
-    const csv  = rows.map(r => r.map(c => `"${String(c||"").replace(/"/g,'""')}"`).join(",")).join("\n");
-    const blob = new Blob([csv], { type:"text/csv" });
-    const url  = URL.createObjectURL(blob);
-    const a    = document.createElement("a"); a.href=url; a.download="schedule.csv"; a.click();
-    URL.revokeObjectURL(url);
-  };
-
-  const sColor  = s => s==="scheduled"||s==="confirmed"?"#DCFCE7":s==="rescheduled"?"#FEF3C7":s==="cancelled"?"#FEE2E2":"#F3F4F6";
-  const sTColor = s => s==="scheduled"||s==="confirmed"?C.success:s==="rescheduled"?C.warn:s==="cancelled"?C.danger:C.muted;
-
-  const appGames   = games.length;
-  const appPrac    = practices.length;
-  const impCount   = importedBlocked.length;
-
+  // ── Render ────────────────────────────────────────────────
   return (
     <div>
       <PageHeader
         title="Schedule"
-        subtitle={`${appGames} game${appGames!==1?"s":""} · ${appPrac} practice${appPrac!==1?"s":""} · ${impCount} imported · ${filtered.length} shown`}
-        action={filtered.length>0 ? <Btn onClick={exportCSV} outline>⬇ Export CSV</Btn> : null} />
-
-      <div style={{ display:"flex", gap:8, marginBottom:12, flexWrap:"wrap", alignItems:"center" }}>
-        {[["all","All"],["game","⚽ Games"],["practice","🏃 Practices"]].map(([v,l]) => (
-          <Chip key={v} active={filterType===v} onClick={() => setFilterType(v)}>{l}</Chip>
-        ))}
-        <div style={{ width:1, background:C.border, height:24 }} />
-        {["All",...ageGroups].map(g => (
-          <Chip key={g} active={filterAG===g} onClick={() => setFilterAG(g)}>{g}</Chip>
-        ))}
-        {filterType !== "practice" && (
-          <>
-            <div style={{ width:1, background:C.border, height:24 }} />
-            {["All","scheduled","rescheduled","cancelled"].map(s => (
-              <Chip key={s} active={filterStatus===s} onClick={() => setFilterStatus(s)}
-                style={{ textTransform:"capitalize" }}>{s}</Chip>
-            ))}
-          </>
-        )}
-        <input value={search} onChange={e=>setSearch(e.target.value)} placeholder="Search teams…"
-          style={{ marginLeft:"auto", padding:"7px 14px", border:`1px solid ${C.border}`,
-            borderRadius:20, fontSize:13, outline:"none", width:180, fontFamily:"DM Sans,sans-serif" }} />
-      </div>
-
-      {filtered.length===0
-        ? <EmptyState icon="📅" msg="No results match your filters." />
-        : (
-          <div style={{ background:C.white, borderRadius:12, border:`1px solid ${C.border}`, overflow:"hidden" }}>
-            <table style={{ width:"100%", borderCollapse:"collapse" }}>
-              <thead>
-                <tr style={{ background:C.navy }}>
-                  {["","Date","Time","Age","Team / Matchup","Field","Status",""].map(h => (
-                    <th key={h} style={{ padding:"11px 14px", textAlign:"left",
-                      fontSize:10, fontWeight:700, color:"rgba(255,255,255,0.55)", letterSpacing:0.8 }}>{h}</th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {filtered.map((x, i) => {
-                  const isGame     = x._type === "game";
-                  const isImported = x._source === "imported";
-                  return (
-                    <tr key={x.id} style={{ borderBottom:`1px solid ${C.border}`,
-                      background: isImported ? (i%2===0?"#FAFBFF":"#F5F3FF") : (i%2===0?C.white:"#FAFBFC") }}>
-                      <td style={{ padding:"10px 10px 10px 14px", width:28 }}>
-                        <span style={{ fontSize:14 }}>{isGame ? "⚽" : "🏃"}</span>
-                      </td>
-                      <td style={{ padding:"10px 14px", fontSize:13, fontWeight:600, color:C.text, whiteSpace:"nowrap" }}>
-                        {new Date(x.date+"T12:00:00").toLocaleDateString("en-US",{weekday:"short",month:"short",day:"numeric"})}
-                      </td>
-                      <td style={{ padding:"10px 14px", fontSize:13, color:C.sub, whiteSpace:"nowrap" }}>
-                        {x.time||"—"}{x.endTime ? `–${x.endTime}` : ""}
-                      </td>
-                      <td style={{ padding:"10px 14px" }}>
-                        {x.ageGroup && (
-                          <span style={{ fontSize:11, padding:"2px 8px", borderRadius:10,
-                            background:isGame?C.red:"#10B98120",
-                            color:isGame?C.white:C.success, fontWeight:700 }}>{x.ageGroup}</span>
-                        )}
-                      </td>
-                      <td style={{ padding:"10px 14px", fontSize:13, color:C.text, maxWidth:260 }}>
-                        {isImported
-                          ? <span style={{ color:C.sub }}>{x.reason}</span>
-                          : isGame
-                            ? <><span style={{ fontWeight:600 }}>🏠 {x.homeTeamName}</span>
-                                <span style={{ color:C.muted }}> vs </span>
-                                <span style={{ color:C.sub }}>✈️ {x.awayTeamName}</span></>
-                            : <><span style={{ fontWeight:600 }}>{x.teamName}</span>
-                                {x.coachName && <span style={{ color:C.muted, fontSize:12 }}> · {x.coachName}</span>}</>
-                        }
-                        {isImported && (
-                          <span style={{ marginLeft:8, fontSize:10, padding:"1px 6px", borderRadius:8,
-                            background:"#EDE9FE", color:"#6D28D9", fontWeight:600 }}>IMPORTED</span>
-                        )}
-                      </td>
-                      <td style={{ padding:"10px 14px", fontSize:13, color:C.muted }}>{x.fieldName||"—"}</td>
-                      <td style={{ padding:"10px 14px" }}>
-                        <span style={{ fontSize:11, padding:"3px 9px", borderRadius:10,
-                          background:sColor(x.status), color:sTColor(x.status),
-                          fontWeight:700, textTransform:"capitalize" }}>{x.status}</span>
-                      </td>
-                      <td style={{ padding:"10px 14px" }}>
-                        <IconBtn
-                          onClick={() => isImported ? delImported(x.id) : isGame ? delGame(x.id) : delPractice(x.id)}
-                          title="Remove">🗑️</IconBtn>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
+        subtitle={`${games.length} game${games.length!==1?"s":""} · ${practices.length} practice${practices.length!==1?"s":""} · ${importedBlocked.length} imported`}
+        action={
+          <div style={{ display:"flex", gap:8 }}>
+            <Btn onClick={exportCSV} outline>⬇ Export CSV</Btn>
+            <div style={{ display:"flex", background:C.bg, borderRadius:9, padding:3, border:`1px solid ${C.border}` }}>
+              {[["calendar","📅 Calendar"],["list","📋 List"]].map(([v,l]) => (
+                <button key={v} onClick={() => setView(v)} style={{
+                  padding:"6px 16px", borderRadius:7, border:"none", cursor:"pointer",
+                  fontFamily:"DM Sans,sans-serif", fontSize:13, fontWeight:600,
+                  background: view===v ? C.white : "transparent",
+                  color: view===v ? C.navy : C.muted,
+                  boxShadow: view===v ? "0 1px 4px rgba(0,0,0,0.1)" : "none",
+                  transition:"all 0.15s",
+                }}>{l}</button>
+              ))}
+            </div>
           </div>
-        )
-      }
+        } />
+
+      {view === "calendar" && <CalendarView />}
+
+      {view === "list" && (
+        <div>
+          <div style={{ display:"flex", gap:8, marginBottom:16, flexWrap:"wrap", alignItems:"center" }}>
+            {[["all","All"],["game","⚽ Games"],["practice","🏃 Practices"]].map(([v,l]) => (
+              <Chip key={v} active={filterType===v} onClick={() => setFilterType(v)}>{l}</Chip>
+            ))}
+            <div style={{ width:1, background:C.border, height:24 }} />
+            {["All",...ageGroups].map(g => (
+              <Chip key={g} active={filterAG===g} onClick={() => setFilterAG(g)}>{g}</Chip>
+            ))}
+            <input value={search} onChange={e=>setSearch(e.target.value)} placeholder="Search teams…"
+              style={{ marginLeft:"auto", padding:"7px 14px", border:`1px solid ${C.border}`,
+                borderRadius:20, fontSize:13, outline:"none", width:180, fontFamily:"DM Sans,sans-serif" }} />
+          </div>
+
+          {ListItems.length === 0
+            ? <EmptyState icon="📅" msg="No results match your filters." />
+            : (
+              <div style={{ background:C.white, borderRadius:12, border:`1px solid ${C.border}`, overflow:"hidden" }}>
+                <table style={{ width:"100%", borderCollapse:"collapse" }}>
+                  <thead>
+                    <tr style={{ background:C.navy }}>
+                      {["","Date","Time","Age","Team / Matchup","Field","Status",""].map(h => (
+                        <th key={h} style={{ padding:"11px 14px", textAlign:"left",
+                          fontSize:10, fontWeight:700, color:"rgba(255,255,255,0.55)", letterSpacing:0.8 }}>{h}</th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {ListItems.map((x, i) => {
+                      const isGame = x._type==="game";
+                      const isImp  = x._source==="imported";
+                      return (
+                        <tr key={x.id} style={{ borderBottom:`1px solid ${C.border}`,
+                          background: isImp?(i%2===0?"#FAFBFF":"#F5F3FF"):(i%2===0?C.white:"#FAFBFC") }}>
+                          <td style={{ padding:"10px 10px 10px 14px", width:28 }}>
+                            <span style={{ fontSize:14 }}>{isGame?"⚽":"🏃"}</span>
+                          </td>
+                          <td style={{ padding:"10px 14px", fontSize:13, fontWeight:600, color:C.text, whiteSpace:"nowrap" }}>
+                            {new Date(x.date+"T12:00:00").toLocaleDateString("en-US",{weekday:"short",month:"short",day:"numeric"})}
+                          </td>
+                          <td style={{ padding:"10px 14px", fontSize:13, color:C.sub, whiteSpace:"nowrap" }}>
+                            {x.time||"—"}{x.endTime?`–${x.endTime}`:""}
+                          </td>
+                          <td style={{ padding:"10px 14px" }}>
+                            {x.ageGroup && <span style={{ fontSize:11, padding:"2px 8px", borderRadius:10,
+                              background:isGame?C.red:"#10B98120", color:isGame?C.white:C.success,
+                              fontWeight:700 }}>{x.ageGroup}</span>}
+                          </td>
+                          <td style={{ padding:"10px 14px", fontSize:13, color:C.text, maxWidth:260 }}>
+                            {isImp
+                              ? <span style={{ color:C.sub }}>{x.reason}</span>
+                              : isGame
+                                ? <><span style={{ fontWeight:600 }}>🏠 {x.homeTeamName}</span>
+                                    <span style={{ color:C.muted }}> vs </span>
+                                    <span style={{ color:C.sub }}>✈️ {x.awayTeamName}</span></>
+                                : <><span style={{ fontWeight:600 }}>{x.teamName}</span>
+                                    {x.coachName&&<span style={{ color:C.muted, fontSize:12 }}> · {x.coachName}</span>}</>
+                            }
+                            {isImp&&<span style={{ marginLeft:8, fontSize:10, padding:"1px 6px", borderRadius:8,
+                              background:"#EDE9FE", color:"#6D28D9", fontWeight:600 }}>IMPORTED</span>}
+                          </td>
+                          <td style={{ padding:"10px 14px", fontSize:13, color:C.muted }}>{x.fieldName||"—"}</td>
+                          <td style={{ padding:"10px 14px" }}>
+                            <span style={{ fontSize:11, padding:"3px 9px", borderRadius:10,
+                              background:sColor(x.status), color:sTColor(x.status),
+                              fontWeight:700, textTransform:"capitalize" }}>{x.status}</span>
+                          </td>
+                          <td style={{ padding:"10px 14px" }}>
+                            <IconBtn onClick={() => isImp?delImported(x.id):isGame?delGame(x.id):delPractice(x.id)}
+                              title="Remove">🗑️</IconBtn>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )
+          }
+        </div>
+      )}
     </div>
   );
 }
+
 
 /* ═══════════════════════════════════════════════════════════
    SCHEDULE GENERATOR
