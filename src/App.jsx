@@ -1078,16 +1078,38 @@ function FieldForm({ initial, onSave, onClose, activeLeague }) {
 /* ═══════════════════════════════════════════════════════════
    SCHEDULE VIEWER  (games + practices unified)
 ═══════════════════════════════════════════════════════════ */
-function ScheduleViewer({ games, practices = [], upGames, upPractices }) {
+function ScheduleViewer({ games, practices = [], blocked = [], upGames, upPractices, upBlocked }) {
   const [filterType,   setFilterType]   = useState("all");
   const [filterAG,     setFilterAG]     = useState("All");
   const [filterStatus, setFilterStatus] = useState("All");
   const [search,       setSearch]       = useState("");
 
-  // Normalise both into a single list with a `_type` tag
+  // Pull blocked entries that represent imported schedule events
+  const importedBlocked = blocked.filter(b =>
+    (b.eventType === "game" || b.eventType === "practice") && b.type === "window"
+  );
+
+  // Normalise all three sources into a unified list
   const allItems = [
-    ...games.map(g => ({ ...g, _type:"game" })),
-    ...practices.map(p => ({ ...p, _type:"practice", status:"confirmed" })),
+    ...games.map(g => ({ ...g, _type:"game", _source:"app" })),
+    ...practices.map(p => ({ ...p, _type:"practice", _source:"app", status:"confirmed" })),
+    ...importedBlocked.map(b => ({
+      id:        b.id,
+      _type:     b.eventType,
+      _source:   "imported",
+      date:      b.date,
+      time:      b.startTime,
+      endTime:   b.endTime,
+      fieldName: b.fieldName || "",
+      fieldId:   b.fieldId,
+      reason:    b.reason,
+      ageGroup:  b.reason?.match(/^(U\d+)/i)?.[1]?.toUpperCase() || "",
+      status:    b.eventType === "game" ? "scheduled" : "confirmed",
+      // parse "Team A vs Team B" for games, plain name for practices
+      teamName:       b.eventType === "practice" ? b.reason : "",
+      homeTeamName:   b.eventType === "game" ? (b.reason?.split(/\s+vs\.?\s+/i)[0]?.trim() || b.reason) : "",
+      awayTeamName:   b.eventType === "game" ? (b.reason?.split(/\s+vs\.?\s+/i)[1]?.trim() || "") : "",
+    })),
   ];
 
   const ageGroups = [...new Set(allItems.map(x => x.ageGroup).filter(Boolean))].sort();
@@ -1102,7 +1124,8 @@ function ScheduleViewer({ games, practices = [], upGames, upPractices }) {
       return (x.homeTeamName||"").toLowerCase().includes(q) ||
              (x.awayTeamName||"").toLowerCase().includes(q) ||
              (x.teamName||"").toLowerCase().includes(q) ||
-             (x.coachName||"").toLowerCase().includes(q);
+             (x.coachName||"").toLowerCase().includes(q) ||
+             (x.reason||"").toLowerCase().includes(q);
     })
     .sort((a,b) => a.date!==b.date ? a.date.localeCompare(b.date) : (a.time||"").localeCompare(b.time||""));
 
@@ -1114,23 +1137,27 @@ function ScheduleViewer({ games, practices = [], upGames, upPractices }) {
     if (window.confirm("Remove this practice?"))
       await upPractices(practices.filter(p => p.id!==id));
   };
+  const delImported = async (id) => {
+    if (window.confirm("Remove this imported entry?"))
+      await upBlocked(blocked.filter(b => b.id!==id));
+  };
 
   const exportCSV = () => {
-    const rows = [["Type","Date","Day","Time","Age Group","Team / Home","Opponent / Coach","Field","Status"]];
+    const rows = [["Type","Source","Date","Day","Time","Age Group","Team / Home","Opponent / Coach","Field","Status"]];
     filtered.forEach(x => {
       const d = new Date(x.date+"T12:00:00");
       rows.push([
         x._type==="game" ? "Game" : "Practice",
+        x._source==="imported" ? "Imported" : "App",
         x.date,
         d.toLocaleDateString("en-US",{weekday:"long"}),
         x.time||"", x.ageGroup||"",
         x._type==="game" ? x.homeTeamName : x.teamName,
         x._type==="game" ? x.awayTeamName : (x.coachName||""),
-        x.fieldName||"",
-        x.status||"",
+        x.fieldName||"", x.status||"",
       ]);
     });
-    const csv  = rows.map(r => r.map(c => `"${String(c).replace(/"/g,'""')}"`).join(",")).join("\n");
+    const csv  = rows.map(r => r.map(c => `"${String(c||"").replace(/"/g,'""')}"`).join(",")).join("\n");
     const blob = new Blob([csv], { type:"text/csv" });
     const url  = URL.createObjectURL(blob);
     const a    = document.createElement("a"); a.href=url; a.download="schedule.csv"; a.click();
@@ -1140,14 +1167,17 @@ function ScheduleViewer({ games, practices = [], upGames, upPractices }) {
   const sColor  = s => s==="scheduled"||s==="confirmed"?"#DCFCE7":s==="rescheduled"?"#FEF3C7":s==="cancelled"?"#FEE2E2":"#F3F4F6";
   const sTColor = s => s==="scheduled"||s==="confirmed"?C.success:s==="rescheduled"?C.warn:s==="cancelled"?C.danger:C.muted;
 
+  const appGames   = games.length;
+  const appPrac    = practices.length;
+  const impCount   = importedBlocked.length;
+
   return (
     <div>
       <PageHeader
         title="Schedule"
-        subtitle={`${games.length} game${games.length!==1?"s":""} · ${practices.length} practice${practices.length!==1?"s":""} · ${filtered.length} shown`}
+        subtitle={`${appGames} game${appGames!==1?"s":""} · ${appPrac} practice${appPrac!==1?"s":""} · ${impCount} imported · ${filtered.length} shown`}
         action={filtered.length>0 ? <Btn onClick={exportCSV} outline>⬇ Export CSV</Btn> : null} />
 
-      {/* Type toggle */}
       <div style={{ display:"flex", gap:8, marginBottom:12, flexWrap:"wrap", alignItems:"center" }}>
         {[["all","All"],["game","⚽ Games"],["practice","🏃 Practices"]].map(([v,l]) => (
           <Chip key={v} active={filterType===v} onClick={() => setFilterType(v)}>{l}</Chip>
@@ -1185,30 +1215,41 @@ function ScheduleViewer({ games, practices = [], upGames, upPractices }) {
               </thead>
               <tbody>
                 {filtered.map((x, i) => {
-                  const isGame = x._type === "game";
+                  const isGame     = x._type === "game";
+                  const isImported = x._source === "imported";
                   return (
                     <tr key={x.id} style={{ borderBottom:`1px solid ${C.border}`,
-                      background:i%2===0?C.white:"#FAFBFC" }}>
+                      background: isImported ? (i%2===0?"#FAFBFF":"#F5F3FF") : (i%2===0?C.white:"#FAFBFC") }}>
                       <td style={{ padding:"10px 10px 10px 14px", width:28 }}>
                         <span style={{ fontSize:14 }}>{isGame ? "⚽" : "🏃"}</span>
                       </td>
                       <td style={{ padding:"10px 14px", fontSize:13, fontWeight:600, color:C.text, whiteSpace:"nowrap" }}>
                         {new Date(x.date+"T12:00:00").toLocaleDateString("en-US",{weekday:"short",month:"short",day:"numeric"})}
                       </td>
-                      <td style={{ padding:"10px 14px", fontSize:13, color:C.sub, whiteSpace:"nowrap" }}>{x.time||"—"}</td>
-                      <td style={{ padding:"10px 14px" }}>
-                        <span style={{ fontSize:11, padding:"2px 8px", borderRadius:10,
-                          background:isGame?C.red:"#10B98120", color:isGame?C.white:C.success,
-                          fontWeight:700 }}>{x.ageGroup}</span>
+                      <td style={{ padding:"10px 14px", fontSize:13, color:C.sub, whiteSpace:"nowrap" }}>
+                        {x.time||"—"}{x.endTime ? `–${x.endTime}` : ""}
                       </td>
-                      <td style={{ padding:"10px 14px", fontSize:13, color:C.text }}>
-                        {isGame
-                          ? <><span style={{ fontWeight:600 }}>🏠 {x.homeTeamName}</span>
-                              <span style={{ color:C.muted }}> vs </span>
-                              <span style={{ color:C.sub }}>✈️ {x.awayTeamName}</span></>
-                          : <><span style={{ fontWeight:600 }}>{x.teamName}</span>
-                              {x.coachName && <span style={{ color:C.muted, fontSize:12 }}> · {x.coachName}</span>}</>
+                      <td style={{ padding:"10px 14px" }}>
+                        {x.ageGroup && (
+                          <span style={{ fontSize:11, padding:"2px 8px", borderRadius:10,
+                            background:isGame?C.red:"#10B98120",
+                            color:isGame?C.white:C.success, fontWeight:700 }}>{x.ageGroup}</span>
+                        )}
+                      </td>
+                      <td style={{ padding:"10px 14px", fontSize:13, color:C.text, maxWidth:260 }}>
+                        {isImported
+                          ? <span style={{ color:C.sub }}>{x.reason}</span>
+                          : isGame
+                            ? <><span style={{ fontWeight:600 }}>🏠 {x.homeTeamName}</span>
+                                <span style={{ color:C.muted }}> vs </span>
+                                <span style={{ color:C.sub }}>✈️ {x.awayTeamName}</span></>
+                            : <><span style={{ fontWeight:600 }}>{x.teamName}</span>
+                                {x.coachName && <span style={{ color:C.muted, fontSize:12 }}> · {x.coachName}</span>}</>
                         }
+                        {isImported && (
+                          <span style={{ marginLeft:8, fontSize:10, padding:"1px 6px", borderRadius:8,
+                            background:"#EDE9FE", color:"#6D28D9", fontWeight:600 }}>IMPORTED</span>
+                        )}
                       </td>
                       <td style={{ padding:"10px 14px", fontSize:13, color:C.muted }}>{x.fieldName||"—"}</td>
                       <td style={{ padding:"10px 14px" }}>
@@ -1218,8 +1259,8 @@ function ScheduleViewer({ games, practices = [], upGames, upPractices }) {
                       </td>
                       <td style={{ padding:"10px 14px" }}>
                         <IconBtn
-                          onClick={() => isGame ? delGame(x.id) : delPractice(x.id)}
-                          title={isGame ? "Remove game" : "Remove practice"}>🗑️</IconBtn>
+                          onClick={() => isImported ? delImported(x.id) : isGame ? delGame(x.id) : delPractice(x.id)}
+                          title="Remove">🗑️</IconBtn>
                       </td>
                     </tr>
                   );
