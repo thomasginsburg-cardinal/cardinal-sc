@@ -1098,7 +1098,7 @@ function ScheduleViewer({ games, practices = [], blocked = [], fields = [], upGa
     ...importedBlocked.map(b => ({
       id: b.id, _type: b.eventType, _source:"imported",
       date: b.date, time: b.startTime, endTime: b.endTime,
-      fieldId: b.fieldId, fieldName: b.fieldName||"",
+      fieldId: b.fieldId, fieldName: b.fieldName || fields.find(f => f.id === b.fieldId)?.name || "",
       reason: b.reason, status: b.eventType==="game" ? "scheduled" : "confirmed",
       ageGroup: b.reason?.match(/^(U\d+)/i)?.[1]?.toUpperCase() || "",
       teamName:     b.eventType==="practice" ? b.reason : "",
