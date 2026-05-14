@@ -1,134 +1,41 @@
 import React, { useState, useEffect } from "react";
-import { createClient } from "@supabase/supabase-js";
 
-/* ─── SUPABASE CLIENT ────────────────────────────────────── */
-// Set in .env:  VITE_SUPABASE_URL  and  VITE_SUPABASE_ANON_KEY
-const SUPABASE_URL      = import.meta.env.VITE_SUPABASE_URL      ?? "";
-const SUPABASE_ANON_KEY = import.meta.env.VITE_SUPABASE_ANON_KEY ?? "";
-const sb = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
-
+/* ─── STORAGE ─────────────────────────────────────────────── */
+const load = async (k) => {
+  try { return JSON.parse((await window.storage.get(k)).value); }
+  catch { return null; }
+};
+const save = async (k, v) => {
+  try { await window.storage.set(k, JSON.stringify(v)); }
+  catch (e) { console.error("Storage error:", e); }
+};
 const uid = () => Math.random().toString(36).slice(2, 9);
-
-/* ─── EMAIL (Resend) ──────────────────────────────────────── */
-const RESEND_KEY    = import.meta.env.VITE_RESEND_API_KEY ?? "";
-const FROM_ADDRESS  = "schedule@cardinalsoccer.com";
-const SCHED_EMAIL   = "Schedule@cardinalsoccerclub.org";
-
-async function sendEmail({ to, subject, html }) {
-  if (!RESEND_KEY) { console.warn("[CSC] No VITE_RESEND_API_KEY — email skipped"); return; }
-  try {
-    await fetch("https://api.resend.com/emails", {
-      method: "POST",
-      headers: { "Content-Type":"application/json", "Authorization":`Bearer ${RESEND_KEY}` },
-      body: JSON.stringify({ from: FROM_ADDRESS, to, subject, html }),
-    });
-  } catch(e) { console.error("[CSC] Email error:", e.message); }
-}
-
-/* ─── ROW MAPPERS  (JS camelCase ↔ Postgres snake_case) ──── */
-const mapLeague = {
-  toRow:   l => ({ id:l.id, name:l.name, sport:l.sport, age_groups:l.ageGroups }),
-  fromRow: r => ({ id:r.id, name:r.name, sport:r.sport, ageGroups:r.age_groups ?? [] }),
-};
-const mapUser = {
-  toRow:   u => ({ id:u.id, name:u.name, role:u.role, pin:u.pin, email:u.email??null }),
-  fromRow: r => ({ id:r.id, name:r.name, role:r.role, pin:r.pin, email:r.email??"" }),
-};
-const mapTeam = {
-  toRow:   t => ({ id:t.id, name:t.name, age_group:t.ageGroup, coach_name:t.coachName, coach_email:t.coachEmail??null, pin:t.pin, league_id:t.leagueId }),
-  fromRow: r => ({ id:r.id, name:r.name, ageGroup:r.age_group, coachName:r.coach_name, coachEmail:r.coach_email??"", pin:r.pin, leagueId:r.league_id }),
-};
-const mapRequest = {
-  toRow: r => ({
-    id:r.id,               team_id:r.teamId,          team_name:r.teamName,
-    coach_name:r.coachName??null, coach_email:r.coachEmail??null,
-    field_id:r.fieldId,    field_name:r.fieldName,
-    date:r.date,           start_time:r.startTime,    end_time:r.endTime,
-    notes:r.notes??null,   status:r.status,           scheduler_note:r.schedulerNote??null,
-    alt_field_id:r.altFieldId??null, alt_field_name:r.altFieldName??null,
-    alt_date:r.altDate??null, alt_start_time:r.altStartTime??null, alt_end_time:r.altEndTime??null,
-    age_group:r.ageGroup??null, league_id:r.leagueId??null,
-  }),
-  fromRow: r => ({
-    id:r.id,               teamId:r.team_id,          teamName:r.team_name,
-    coachName:r.coach_name??"",  coachEmail:r.coach_email??"",
-    fieldId:r.field_id,    fieldName:r.field_name,
-    date:r.date,           startTime:r.start_time,    endTime:r.end_time,
-    notes:r.notes??"",     status:r.status,           schedulerNote:r.scheduler_note??"",
-    altFieldId:r.alt_field_id??"",  altFieldName:r.alt_field_name??"",
-    altDate:r.alt_date??"",  altStartTime:r.alt_start_time??"",  altEndTime:r.alt_end_time??"",
-    ageGroup:r.age_group??"",  leagueId:r.league_id??"",
-  }),
-};
-const mapField = {
-  toRow:   f => ({ id:f.id, name:f.name, location:f.location, address:f.address??null, types:f.types??[], is_gym:f.isGym??false }),
-  fromRow: r => ({ id:r.id, name:r.name, location:r.location, address:r.address??"", types:r.types??[], isGym:r.is_gym??false }),
-};
-const mapGame = {
-  toRow: g => ({
-    id:g.id,
-    home_team_id:g.homeTeamId,   home_team_name:g.homeTeamName,
-    away_team_id:g.awayTeamId,   away_team_name:g.awayTeamName,
-    field_id:g.fieldId,          field_name:g.fieldName,
-    date:g.date, time:g.time,    age_group:g.ageGroup,
-    status:g.status,             league_id:g.leagueId,
-  }),
-  fromRow: r => ({
-    id:r.id,
-    homeTeamId:r.home_team_id,   homeTeamName:r.home_team_name,
-    awayTeamId:r.away_team_id,   awayTeamName:r.away_team_name,
-    fieldId:r.field_id,          fieldName:r.field_name,
-    date:r.date, time:r.time,    ageGroup:r.age_group,
-    status:r.status,             leagueId:r.league_id,
-  }),
-};
-const mapBlocked = {
-  toRow:   b => ({ id:b.id, field_id:b.fieldId, date:b.date, type:b.type, start_time:b.startTime||null, end_time:b.endTime||null, reason:b.reason||null }),
-  fromRow: r => ({ id:r.id, fieldId:r.field_id, date:r.date, type:r.type, startTime:r.start_time??"", endTime:r.end_time??"", reason:r.reason??"" }),
-};
-const mapPractice = {
-  toRow: p => ({
-    id:p.id,         team_id:p.teamId,         team_name:p.teamName,
-    coach_name:p.coachName??null,
-    field_id:p.fieldId,  field_name:p.fieldName,
-    date:p.date,     time:p.time,              age_group:p.ageGroup,
-    notes:p.notes??null, league_id:p.leagueId??null,
-  }),
-  fromRow: r => ({
-    id:r.id,         teamId:r.team_id,         teamName:r.team_name,
-    coachName:r.coach_name??"",
-    fieldId:r.field_id,  fieldName:r.field_name,
-    date:r.date,     time:r.time,              ageGroup:r.age_group,
-    notes:r.notes??"",   leagueId:r.league_id??"",
-  }),
-};
-
-/* ─── SYNC HELPER ─────────────────────────────────────────── */
-// Diffs newArr vs oldArr → deletes removed rows, upserts new/changed rows.
-async function syncTable(table, newArr, oldArr, mapper) {
-  const oldIds   = new Set((oldArr ?? []).map(x => x.id));
-  const newIds   = new Set((newArr ?? []).map(x => x.id));
-  const toDelete = [...oldIds].filter(id => !newIds.has(id));
-  if (toDelete.length) {
-    const { error } = await sb.from(table).delete().in("id", toDelete);
-    if (error) console.error(`[CSC] delete ${table}:`, error.message);
-  }
-  if (newArr.length) {
-    const { error } = await sb.from(table).upsert(newArr.map(mapper.toRow), { onConflict: "id" });
-    if (error) console.error(`[CSC] upsert ${table}:`, error.message);
-  }
-}
 
 /* ─── CONSTANTS ───────────────────────────────────────────── */
 const AGE_GROUPS = ["U6", "U8", "U10"];
 const SPORT_FORMATS = {
-  outdoor: { U4:"3v3", U6:"4v4", U8:"7v7", U10:"7v7", U12:"9v9", U14:"11v11", U16:"11v11", U18:"11v11" },
+  outdoor: { U4:"3v3", U6:"4v4", U8:"4v4", U10:"7v7", U12:"9v9", U14:"11v11", U16:"11v11", U18:"11v11" },
   futsal:  { U4:"3v3", U6:"3v3", U8:"4v4", U10:"5v5", U12:"5v5", U14:"5v5",  U16:"5v5",  U18:"5v5"  },
 };
 const getFormatMap = lg => SPORT_FORMATS[lg?.sport] || SPORT_FORMATS.outdoor;
 const SEED_LEAGUE_ID = "outdoor-rec-001";
 const ALL_AGE_GROUPS = ["U4","U6","U8","U10","U12","U14","U16","U18"];
 const DAY_LABELS  = ["Sun","Mon","Tue","Wed","Thu","Fri","Sat"];
+
+// Real CSC fields — shared between seed data and the import helper
+const CSC_FIELDS = [
+  { name:"MCMINN 9v9",                       location:"McMinn Park",            types:["9v9"],          practiceCapacity:2 },
+  { name:"MCMINN 4V4",                        location:"McMinn Park",            types:["4v4"],          practiceCapacity:2 },
+  { name:"Lake Elementary 7v7 North",         location:"Lake Elementary School", types:["7v7"],          practiceCapacity:2 },
+  { name:"Lake Elementary 7v7 South",         location:"Lake Elementary School", types:["7v7"],          practiceCapacity:2 },
+  { name:"RIDGE 11v11",                       location:"Ridge Road Park",        types:["11v11"],        practiceCapacity:2 },
+  { name:"Lake Catholic HS (Turf Field)",     location:"Lake Catholic HS",       types:["9v9","11v11"],  practiceCapacity:2 },
+  { name:"MENTOR HIGH SCHOOL (Turf Field)",   location:"Mentor High School",     types:["9v9","11v11"],  practiceCapacity:2 },
+  { name:"SHORE 9V9",                         location:"Shore Cultural Centre",  types:["9v9"],          practiceCapacity:2 },
+  { name:"SHORE 7V7 (Field 1)",               location:"Shore Cultural Centre",  types:["7v7"],          practiceCapacity:2 },
+  { name:"SHORE 7V7 (Field 2)",               location:"Shore Cultural Centre",  types:["7v7"],          practiceCapacity:2 },
+  { name:"SHORE 4v4",                         location:"Shore Cultural Centre",  types:["4v4"],          practiceCapacity:2 },
+];
 
 const C = {
   red:"#C8102E", redHover:"#A80D24", navy:"#0D1B2A",
@@ -147,8 +54,15 @@ function timeToMin(t) {
   if (p === "AM" && h === 12) h = 0;
   return h * 60 + min;
 }
+function minToTime(m) {
+  const h = Math.floor(m / 60), mn = m % 60;
+  const period = h >= 12 ? "PM" : "AM";
+  const disp = h > 12 ? h - 12 : h === 0 ? 12 : h;
+  return `${disp}:${String(mn).padStart(2,"0")} ${period}`;
+}
+// Returns true if a 60-min practice starting at `practiceTime` overlaps a blocked window
 function practiceOverlapsBlock(practiceTime, block) {
-  if (block.type === "full" || !block.startTime) return true;
+  if (block.type === "full" || !block.startTime) return true; // full-day block
   const ps = timeToMin(practiceTime), pe = ps + 60;
   const bs = timeToMin(block.startTime), be = timeToMin(block.endTime);
   return ps < be && pe > bs;
@@ -195,18 +109,7 @@ function buildSeed() {
       { id:uid(), name:"Silver Eagles",    ageGroup:"U10", coachName:"Coach Moore",    pin:"7777", leagueId:SEED_LEAGUE_ID },
       { id:uid(), name:"Gold Falcons",     ageGroup:"U10", coachName:"Coach Anderson", pin:"8888", leagueId:SEED_LEAGUE_ID },
     ],
-    fields: [
-      { id:uid(), name:"Cardinal Field A",   location:"Mentor Sports Park",  types:["4v4","7v7"] },
-      { id:uid(), name:"Cardinal Field B",   location:"Mentor Sports Park",  types:["4v4","7v7"] },
-      { id:uid(), name:"Cardinal Field C",   location:"Mentor Sports Park",  types:["4v4","7v7","9v9"] },
-      { id:uid(), name:"Wildwood Field 1",   location:"Wildwood Park",       types:["4v4","7v7"] },
-      { id:uid(), name:"Wildwood Field 2",   location:"Wildwood Park",       types:["4v4","7v7"] },
-      { id:uid(), name:"Mentor HS Field",    location:"Mentor High School",  types:["9v9","11v11"] },
-      { id:uid(), name:"Lake Shore Field",   location:"Lake Shore Park",     types:["4v4","7v7"] },
-      { id:uid(), name:"Civic Center A",     location:"Civic Center",        types:["4v4"] },
-      { id:uid(), name:"Civic Center B",     location:"Civic Center",        types:["4v4"] },
-      { id:uid(), name:"Community Park",     location:"Community Park",      types:["4v4","7v7"] },
-    ],
+    fields: CSC_FIELDS.map(f => ({...f, id:uid()})),
     games:     [],
     blocked:   [],
     practices: [],
@@ -218,7 +121,6 @@ function buildSeed() {
 ═══════════════════════════════════════════════════════════ */
 export default function App() {
   const [ready,     setReady]     = useState(false);
-  const [dbError,   setDbError]   = useState("");
   const [user,      setUser]      = useState(null);
   const [teams,     setTeams]     = useState([]);
   const [fields,    setFields]    = useState([]);
@@ -227,86 +129,54 @@ export default function App() {
   const [users,     setUsers]     = useState([]);
   const [practices, setPractices] = useState([]);
   const [leagues,   setLeagues]   = useState([]);
-  const [requests,  setRequests]  = useState([]);
 
-  /* ── Initial load from Supabase ── */
+  /* Initial load */
   useEffect(() => {
     (async () => {
-      if (!SUPABASE_URL || !SUPABASE_ANON_KEY) {
-        setDbError("Supabase credentials missing. Set VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY.");
-        setReady(true);
-        return;
+      let u = await load("csc:users"),  t = await load("csc:teams"),
+          f = await load("csc:fields"), g = await load("csc:games"),
+          b = await load("csc:blocked"), p = await load("csc:practices"),
+          l = await load("csc:leagues");
+      if (!u) {
+        const s = buildSeed();
+        await save("csc:users",     s.users);     await save("csc:teams",     s.teams);
+        await save("csc:fields",    s.fields);    await save("csc:games",     s.games);
+        await save("csc:blocked",   s.blocked);   await save("csc:practices", s.practices);
+        await save("csc:leagues",   s.leagues);
+        [u, t, f, g, b, p, l] = [s.users, s.teams, s.fields, s.games, s.blocked, s.practices, s.leagues];
       }
-
-      try {
-        const [
-          { data: lData, error: lErr },
-          { data: uData },
-          { data: tData },
-          { data: fData },
-          { data: gData },
-          { data: bData },
-          { data: pData },
-          { data: rData },
-        ] = await Promise.all([
-          sb.from("leagues").select("*"),
-          sb.from("users").select("*"),
-          sb.from("teams").select("*"),
-          sb.from("fields").select("*"),
-          sb.from("games").select("*"),
-          sb.from("blocked").select("*"),
-          sb.from("practices").select("*"),
-          sb.from("field_requests").select("*"),
-        ]);
-
-        if (lErr) { setDbError(`Supabase error: ${lErr.message}`); setReady(true); return; }
-
-        let l = (lData  ?? []).map(mapLeague.fromRow);
-        let u = (uData  ?? []).map(mapUser.fromRow);
-        let t = (tData  ?? []).map(mapTeam.fromRow);
-        let f = (fData  ?? []).map(mapField.fromRow);
-        let g = (gData  ?? []).map(mapGame.fromRow);
-        let b = (bData  ?? []).map(mapBlocked.fromRow);
-        let p = (pData  ?? []).map(mapPractice.fromRow);
-        let r = (rData  ?? []).map(mapRequest.fromRow);
-
-        /* ── First-run seed (empty DB) ── */
-        if (!u.length) {
-          const s = buildSeed();
-          await Promise.all([
-            sb.from("users").insert(s.users.map(mapUser.toRow)),
-            sb.from("leagues").insert(s.leagues.map(mapLeague.toRow)),
-            sb.from("teams").insert(s.teams.map(mapTeam.toRow)),
-            sb.from("fields").insert(s.fields.map(mapField.toRow)),
-          ]);
-          l = s.leagues; u = s.users; t = s.teams; f = s.fields;
-        }
-
-        /* ── Migration guard: ensure at least one league ── */
-        if (!l.length) {
-          const def = { id:SEED_LEAGUE_ID, name:"Outdoor Rec", sport:"outdoor", ageGroups:["U6","U8","U10"] };
-          await sb.from("leagues").upsert(mapLeague.toRow(def), { onConflict:"id" });
-          l = [def];
-        }
-
-        setLeagues(l); setUsers(u); setTeams(t); setFields(f);
-        setGames(g);   setBlocked(b); setPractices(p); setRequests(r);
-      } catch (e) {
-        setDbError(`Failed to connect to Supabase: ${e.message}`);
+      // Migration: ensure leagues exist for old data
+      if (!l || !l.length) {
+        l = [{ id:SEED_LEAGUE_ID, name:"Outdoor Rec", sport:"outdoor", ageGroups:["U6","U8","U10"] }];
+        await save("csc:leagues", l);
       }
+      // Migration: stamp leagueId on legacy teams/games/practices
+      const firstId = l[0].id;
+      if (t && t.some(x => !x.leagueId)) {
+        t = t.map(x => x.leagueId ? x : { ...x, leagueId:firstId });
+        await save("csc:teams", t);
+      }
+      if (g && g.some(x => !x.leagueId)) {
+        g = g.map(x => x.leagueId ? x : { ...x, leagueId:firstId });
+        await save("csc:games", g);
+      }
+      if (p && p.some(x => !x.leagueId)) {
+        p = p.map(x => x.leagueId ? x : { ...x, leagueId:firstId });
+        await save("csc:practices", p);
+      }
+      setUsers(u||[]); setTeams(t||[]); setFields(f||[]); setGames(g||[]);
+      setBlocked(b||[]); setPractices(p||[]); setLeagues(l||[]);
       setReady(true);
     })();
   }, []);
 
-  /* ── Updaters: diff → Supabase, then update local state ── */
-  const upTeams     = async v => { await syncTable("teams",         v, teams,     mapTeam);     setTeams(v);     };
-  const upFields    = async v => { await syncTable("fields",        v, fields,    mapField);    setFields(v);    };
-  const upGames     = async v => { await syncTable("games",         v, games,     mapGame);     setGames(v);     };
-  const upBlocked   = async v => { await syncTable("blocked",       v, blocked,   mapBlocked);  setBlocked(v);   };
-  const upUsers     = async v => { await syncTable("users",         v, users,     mapUser);     setUsers(v);     };
-  const upPractices = async v => { await syncTable("practices",     v, practices, mapPractice); setPractices(v); };
-  const upLeagues   = async v => { await syncTable("leagues",       v, leagues,   mapLeague);   setLeagues(v);   };
-  const upRequests  = async v => { await syncTable("field_requests",v, requests,  mapRequest);  setRequests(v);  };
+  const upTeams     = async v => { setTeams(v);     await save("csc:teams",     v); };
+  const upFields    = async v => { setFields(v);    await save("csc:fields",    v); };
+  const upGames     = async v => { setGames(v);     await save("csc:games",     v); };
+  const upBlocked   = async v => { setBlocked(v);   await save("csc:blocked",   v); };
+  const upUsers     = async v => { setUsers(v);     await save("csc:users",     v); };
+  const upPractices = async v => { setPractices(v); await save("csc:practices", v); };
+  const upLeagues   = async v => { setLeagues(v);   await save("csc:leagues",   v); };
 
   if (!ready) return (
     <div style={{ display:"flex", alignItems:"center", justifyContent:"center",
@@ -319,30 +189,11 @@ export default function App() {
     </div>
   );
 
-  if (dbError) return (
-    <div style={{ display:"flex", alignItems:"center", justifyContent:"center",
-      height:"100vh", background:C.navy, flexDirection:"column", gap:16, padding:32 }}>
-      <GFont />
-      <div style={{ fontSize:48 }}>⚠️</div>
-      <div style={{ color:C.white, fontFamily:"Oswald,sans-serif", fontSize:20, letterSpacing:1, textAlign:"center" }}>
-        DATABASE CONNECTION ERROR
-      </div>
-      <div style={{ color:"rgba(255,255,255,0.6)", fontSize:14, maxWidth:480, textAlign:"center", lineHeight:1.7 }}>
-        {dbError}
-      </div>
-      <div style={{ color:C.gold, fontSize:12, marginTop:8 }}>
-        See SUPABASE_SETUP.md for configuration instructions.
-      </div>
-    </div>
-  );
-
-  const common = { teams, fields, games, blocked, users, practices, leagues, requests,
-                   upTeams, upFields, upGames, upBlocked, upUsers, upPractices, upLeagues, upRequests };
+  const common = { teams, fields, games, blocked, users, practices, leagues,
+                   upTeams, upFields, upGames, upBlocked, upUsers, upPractices, upLeagues };
 
   if (!user) return <LoginScreen {...common} onLogin={setUser} />;
-  if (user.role === "admin")     return <AdminDashboard     {...common} user={user} onLogout={() => setUser(null)} />;
-  if (user.role === "scheduler") return <SchedulerDashboard {...common} user={user} onLogout={() => setUser(null)} />;
-  if (user.role === "staff") return <StaffDashboard {...common} user={user} onLogout={() => setUser(null)} />;
+  if (user.role === "admin") return <AdminDashboard {...common} user={user} onLogout={() => setUser(null)} />;
   return <CoachDashboard {...common} user={user} onLogout={() => setUser(null)} />;
 }
 
@@ -356,15 +207,10 @@ function LoginScreen({ users, teams, onLogin }) {
   const attempt = () => {
     const admin = users.find(u => u.role === "admin" && u.pin === pin);
     if (admin) { onLogin(admin); return; }
-    const scheduler = users.find(u => u.role === "scheduler" && u.pin === pin);
-    if (scheduler) { onLogin(scheduler); return; }
-    const staff = users.find(u => u.role === "staff" && u.pin === pin);
-if (staff) { onLogin(staff); return; }
     const team = teams.find(t => t.pin === pin);
     if (team) {
       onLogin({ id:"coach-"+team.id, name:team.coachName||"Coach", role:"coach",
-                teamId:team.id, teamName:team.name, ageGroup:team.ageGroup,
-                coachEmail:team.coachEmail||"" });
+                teamId:team.id, teamName:team.name, ageGroup:team.ageGroup });
       return;
     }
     setError("Invalid PIN. Please try again.");
@@ -421,7 +267,14 @@ if (staff) { onLogin(staff); return; }
           SIGN IN →
         </button>
 
-
+        <div style={{ marginTop:20, padding:"12px 14px", background:"#F8F9FA",
+          border:"1px solid #E8ECF0", borderRadius:10, fontSize:12, color:C.muted, lineHeight:1.8 }}>
+          <strong style={{ color:C.text }}>Demo PINs —</strong><br/>
+          Admin: <code style={pill}>0000</code>&nbsp;
+          U6: <code style={pill}>1111</code> <code style={pill}>2222</code> <code style={pill}>3333</code>&nbsp;
+          U8: <code style={pill}>4444</code> <code style={pill}>5555</code>&nbsp;
+          U10: <code style={pill}>7777</code> <code style={pill}>8888</code>
+        </div>
       </div>
     </div>
   );
@@ -432,11 +285,10 @@ const pill = { background:"#E8ECF0", padding:"1px 6px", borderRadius:4, fontFami
    ADMIN DASHBOARD
 ═══════════════════════════════════════════════════════════ */
 function AdminDashboard(props) {
-  const { onLogout, teams, fields, games, practices, leagues, requests,
-        upTeams, upGames, upPractices, users, upUsers, user } = props;
+  const { onLogout, teams, fields, games, practices, leagues,
+          upTeams, upGames, upPractices } = props;
   const [tab, setTab] = useState("teams");
   const [activeLeagueId, setActiveLeagueId] = useState(leagues[0]?.id || "");
-  const [pinModal, setPinModal] = useState(false);
 
   const effectiveId  = activeLeagueId || leagues[0]?.id || "";
   const activeLeague = leagues.find(l => l.id === effectiveId) || leagues[0] || null;
@@ -469,17 +321,14 @@ function AdminDashboard(props) {
     { id:"schedule",  icon:"📅", label:"Schedule" },
     { id:"generator", icon:"⚡", label:"Generator" },
     { id:"practices", icon:"🏃", label:"Practices" },
-    { id:"requests",  icon:"📬", label:"Field Requests" },
     { id:"leagues",   icon:"🏆", label:"Leagues" },
-    { id:"users",     icon:"🔑", label:"Users & Access" },
   ];
 
-  const pendingReqs = requests.filter(r => r.status === "pending");
   const stats = [
     { label:"Teams",     value:leagueTeams.length },
     { label:"Fields",    value:fields.length },
     { label:"Games",     value:leagueGames.length },
-    { label:"Pending",   value:pendingReqs.length, highlight: pendingReqs.length > 0 },
+    { label:"Practices", value:leaguePractices.length },
   ];
 
   return (
@@ -532,30 +381,18 @@ function AdminDashboard(props) {
           {stats.map(s => (
             <div key={s.label} style={{ display:"flex", justifyContent:"space-between", padding:"4px 0", fontSize:12 }}>
               <span style={{ color:"rgba(255,255,255,0.4)" }}>{s.label}</span>
-              <span style={{ color: s.highlight ? C.gold : C.white, fontWeight:600 }}>{s.value}</span>
+              <span style={{ color:C.white, fontWeight:600 }}>{s.value}</span>
             </div>
           ))}
         </div>
 
-        <div style={{ padding:"12px 10px", display:"flex", flexDirection:"column", gap:6 }}>
-          <button onClick={() => setPinModal(true)} style={{ width:"100%", padding:"9px",
-            background:"rgba(232,180,0,0.15)", color:C.gold, border:"1px solid rgba(232,180,0,0.3)",
-            borderRadius:8, fontSize:13, cursor:"pointer", fontWeight:600 }}>
-            🔑 Change PIN
-          </button>
+        <div style={{ padding:"12px 10px" }}>
           <button onClick={onLogout} style={{ width:"100%", padding:"9px", background:"rgba(255,255,255,0.06)",
             color:"rgba(255,255,255,0.5)", border:"none", borderRadius:8, fontSize:13, cursor:"pointer" }}>
             ← Sign Out
           </button>
         </div>
       </div>
-
-      {/* ─ Change PIN Modal ─ */}
-      {pinModal && (
-        <ChangePinModal
-          user={user} users={users} upUsers={upUsers}
-          onClose={() => setPinModal(false)} />
-      )}
 
       {/* ─ Content ─ */}
       <div style={{ flex:1, overflow:"auto", padding:28 }}>
@@ -564,9 +401,7 @@ function AdminDashboard(props) {
         {tab==="schedule"  && <ScheduleViewer  {...adminProps} />}
         {tab==="generator" && <ScheduleGenerator {...adminProps} onDone={() => setTab("schedule")} />}
         {tab==="practices" && <PracticesAdmin  {...adminProps} />}
-        {tab==="requests"  && <RequestsAdmin   {...adminProps} />}
         {tab==="leagues"   && <LeaguesManager  {...props} />}
-        {tab==="users"     && <UsersManager    {...props} />}
       </div>
     </div>
   );
@@ -672,12 +507,12 @@ function TeamsManager({ teams, upTeams, activeLeagueId, activeLeague }) {
 }
 
 function TeamForm({ initial, ageGroups, onSave, onClose }) {
-  const [v, setV] = useState({ name:"", ageGroup:ageGroups[0]||"U6", coachName:"", coachEmail:"", pin:"", ...initial });
+  const [v, setV] = useState({ name:"", ageGroup:ageGroups[0]||"U6", coachName:"", pin:"", ...initial });
   const set = k => e => setV(p => ({...p, [k]:e.target.value}));
   const valid = v.name.trim() && v.coachName.trim() && v.pin.trim().length >= 4;
   return (
     <div style={{ display:"flex", flexDirection:"column", gap:14 }}>
-      <FInput label="Team Name"   value={v.name}       onChange={set("name")}       placeholder="e.g. Red Cardinals" />
+      <FInput label="Team Name"   value={v.name}      onChange={set("name")}      placeholder="e.g. Red Cardinals" />
       <div>
         <Label>AGE GROUP</Label>
         <div style={{ display:"flex", gap:8, marginTop:8, flexWrap:"wrap" }}>
@@ -690,8 +525,7 @@ function TeamForm({ initial, ageGroups, onSave, onClose }) {
           ))}
         </div>
       </div>
-      <FInput label="Coach Name"  value={v.coachName}  onChange={set("coachName")}  placeholder="e.g. Coach Smith" />
-      <FInput label="Coach Email" value={v.coachEmail||""} onChange={set("coachEmail")} placeholder="e.g. coach@email.com" type="email" />
+      <FInput label="Coach Name"  value={v.coachName} onChange={set("coachName")} placeholder="e.g. Coach Smith" />
       <FInput label="Coach PIN (4+ digits)" value={v.pin} onChange={set("pin")} placeholder="e.g. 1234" type="text" maxLength={8} />
       <div style={{ display:"flex", gap:10, marginTop:6 }}>
         <Btn onClick={() => valid && onSave(v)} full disabled={!valid}>Save Team</Btn>
@@ -703,64 +537,15 @@ function TeamForm({ initial, ageGroups, onSave, onClose }) {
 }
 
 /* ═══════════════════════════════════════════════════════════
-   CHANGE PIN MODAL
-═══════════════════════════════════════════════════════════ */
-function ChangePinModal({ user, users, upUsers, onClose }) {
-  const [current, setCurrent] = useState("");
-  const [newPin,  setNewPin]  = useState("");
-  const [confirm, setConfirm] = useState("");
-  const [err,     setErr]     = useState("");
-  const [success, setSuccess] = useState(false);
-
-  const handleSave = async () => {
-    setErr("");
-    const admin = users.find(u => u.id === user.id);
-    if (!admin) { setErr("Admin user not found."); return; }
-    if (admin.pin !== current) { setErr("Current PIN is incorrect."); return; }
-    if (newPin.length < 4) { setErr("New PIN must be at least 4 digits."); return; }
-    if (newPin !== confirm) { setErr("New PINs don't match."); return; }
-    await upUsers(users.map(u => u.id === user.id ? { ...u, pin: newPin } : u));
-    setSuccess(true);
-    setTimeout(onClose, 1500);
-  };
-
-  return (
-    <Modal title="Change Admin PIN" onClose={onClose}>
-      {success ? (
-        <div style={{ textAlign:"center", padding:"24px 0" }}>
-          <div style={{ fontSize:36, marginBottom:12 }}>✅</div>
-          <div style={{ fontFamily:"Oswald,sans-serif", fontSize:18, color:C.success }}>PIN UPDATED!</div>
-        </div>
-      ) : (
-        <div style={{ display:"flex", flexDirection:"column", gap:14 }}>
-          <FInput label="Current PIN" type="password" value={current}
-            onChange={e => setCurrent(e.target.value)} placeholder="••••" />
-          <FInput label="New PIN (4+ digits)" type="password" value={newPin}
-            onChange={e => setNewPin(e.target.value)} placeholder="••••" />
-          <FInput label="Confirm New PIN" type="password" value={confirm}
-            onChange={e => setConfirm(e.target.value)} placeholder="••••" />
-          {err && (
-            <div style={{ padding:"10px 12px", background:"#FEF2F2", border:"1px solid #FCA5A5",
-              borderRadius:8, fontSize:12, color:C.danger }}>{err}</div>
-          )}
-          <div style={{ display:"flex", gap:10, marginTop:4 }}>
-            <Btn onClick={handleSave} full disabled={!current || !newPin || !confirm}>Save New PIN</Btn>
-            <Btn onClick={onClose} outline>Cancel</Btn>
-          </div>
-        </div>
-      )}
-    </Modal>
-  );
-}
-
-/* ═══════════════════════════════════════════════════════════
    FIELDS MANAGER
 ═══════════════════════════════════════════════════════════ */
 function FieldsManager({ fields, blocked, games, upFields, upBlocked, activeLeague }) {
-  const [modal,    setModal]    = useState(null);
-  const [blockFor, setBlockFor] = useState(null);
-  const [blockV,   setBlockV]   = useState({ date:"", type:"full", startTime:"", endTime:"", reason:"" });
-  const [viewDate, setViewDate] = useState(new Date().toISOString().split("T")[0]);
+  const [modal,     setModal]    = useState(null);
+  const [blockFor,  setBlockFor] = useState(null);
+  const [blockV,    setBlockV]   = useState({ date:"", type:"full", startTime:"", endTime:"", reason:"" });
+  const [viewDate,  setViewDate] = useState(new Date().toISOString().split("T")[0]);
+  const [importing, setImporting] = useState(false);
+  const importRef = React.useRef();
 
   const handleSave = async (f) => {
     await upFields(f.id ? fields.map(x => x.id===f.id ? f : x) : [...fields, {...f, id:uid()}]);
@@ -778,8 +563,52 @@ function FieldsManager({ fields, blocked, games, upFields, upBlocked, activeLeag
     setBlockV({ date:"", type:"full", startTime:"", endTime:"", reason:"" });
   };
   const unblock = async (id) => await upBlocked(blocked.filter(b => b.id !== id));
-
   const setB = k => e => setBlockV(p => ({...p, [k]:e.target.value}));
+
+  // ── Import JSON schedule ──────────────────────────────────
+  const handleImport = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setImporting(true);
+    try {
+      const text = await file.text();
+      const data = JSON.parse(text);
+      if (!data.fields || !data.blocked) throw new Error("Invalid format");
+
+      // Merge fields: keep existing fields, add new ones by name match
+      const existingNames = new Set(fields.map(f => f.name.toLowerCase().trim()));
+      const newFields = data.fields
+        .filter(f => !existingNames.has(f.name.toLowerCase().trim()))
+        .map(f => ({...f, id: uid()}));
+      const mergedFields = [...fields, ...newFields];
+
+      // Build name→id map for linking blocked entries
+      const nameToId = {};
+      mergedFields.forEach(f => { nameToId[f.name.toLowerCase().trim()] = f.id; });
+
+      // Map imported blocked entries to correct fieldIds
+      const newBlocked = data.blocked.map(b => ({
+        ...b,
+        id: uid(),
+        fieldId: nameToId[b.fieldName?.toLowerCase().trim()] || b.fieldId,
+        type: "window",  // all imported entries are time-windowed
+      }));
+
+      // Deduplicate: skip any that match an existing (fieldId + date + startTime + reason)
+      const existingKeys = new Set(blocked.map(b => `${b.fieldId}|${b.date}|${b.startTime}|${b.reason}`));
+      const dedupedBlocked = newBlocked.filter(b => !existingKeys.has(`${b.fieldId}|${b.date}|${b.startTime}|${b.reason}`));
+
+      await upFields(mergedFields);
+      await upBlocked([...blocked, ...dedupedBlocked]);
+
+      alert(`✅ Imported ${newFields.length} new fields and ${dedupedBlocked.length} schedule entries.`);
+    } catch (err) {
+      alert("❌ Import failed: " + err.message);
+    } finally {
+      setImporting(false);
+      e.target.value = "";
+    }
+  };
 
   const fmtBlock = (b) => {
     const d = new Date(b.date+"T12:00:00").toLocaleDateString("en-US",{weekday:"short",month:"short",day:"numeric"});
@@ -787,11 +616,39 @@ function FieldsManager({ fields, blocked, games, upFields, upBlocked, activeLeag
     return `${d} · All Day`;
   };
 
+  // For the selected date, compute per-field slot usage
+  const getSlotStatus = (field) => {
+    const cap = field.practiceCapacity ?? 2;
+    const dayBlocks = blocked.filter(b => b.fieldId===field.id && b.date===viewDate);
+    const isFullDay = dayBlocks.some(b => b.type==="full" || !b.startTime);
+    if (isFullDay) return { status:"blocked", label:"🚫 Blocked", color:C.danger };
+    const gameBlocks = dayBlocks.filter(b => b.eventType==="game" || b.eventType==="unavailable");
+    if (gameBlocks.length) return { status:"game", label:`⚽ Game scheduled`, color:C.warn };
+    const practiceBlocks = dayBlocks.filter(b => b.eventType==="practice");
+    const dayGames = games.filter(g => g.fieldId===field.id && g.date===viewDate);
+    if (dayGames.length) return { status:"game", label:`⚽ ${dayGames.length} Game${dayGames.length>1?"s":""}`, color:C.warn };
+    const used = practiceBlocks.length;
+    if (used === 0) return { status:"open", label:"✅ Open", color:C.success };
+    if (used < cap) return { status:"partial", label:`⚡ ${used}/${cap} slots used`, color:"#8B5CF6" };
+    return { status:"full", label:`⚠️ ${used}/${cap} slots full`, color:C.warn };
+  };
+
   return (
     <div>
-      <PageHeader title="Fields" subtitle={`${fields.length} fields configured across all locations`}
-        action={<Btn onClick={() => setModal({})}>＋ Add Field</Btn>} />
+      <PageHeader title="Fields"
+        subtitle={`${fields.length} fields configured across all locations`}
+        action={
+          <div style={{ display:"flex", gap:8, alignItems:"center" }}>
+            <input ref={importRef} type="file" accept=".json" onChange={handleImport}
+              style={{ display:"none" }} />
+            <Btn onClick={() => importRef.current?.click()} outline disabled={importing}>
+              {importing ? "Importing…" : "📥 Import Schedule"}
+            </Btn>
+            <Btn onClick={() => setModal({})}>＋ Add Field</Btn>
+          </div>
+        } />
 
+      {/* Date picker */}
       <div style={{ display:"flex", alignItems:"center", gap:12, marginBottom:20,
         background:C.white, padding:"14px 18px", borderRadius:10, border:`1px solid ${C.border}` }}>
         <span style={{ fontSize:13, fontWeight:600, color:C.text }}>📅 Check availability for:</span>
@@ -801,24 +658,24 @@ function FieldsManager({ fields, blocked, games, upFields, upBlocked, activeLeag
         <span style={{ fontSize:13, color:C.muted }}>
           {new Date(viewDate+"T12:00:00").toLocaleDateString("en-US",{weekday:"long",month:"long",day:"numeric"})}
         </span>
+        <div style={{ marginLeft:"auto", display:"flex", gap:14, fontSize:12, color:C.muted }}>
+          {[["✅","Open"],["⚡","Partial"],["⚠️","Full"],["🚫","Blocked"]].map(([e,l]) => (
+            <span key={l}>{e} {l}</span>
+          ))}
+        </div>
       </div>
 
       <div style={{ display:"grid", gridTemplateColumns:"repeat(auto-fill,minmax(290px,1fr))", gap:14 }}>
         {fields.map(field => {
-          const dayBlocks  = blocked.filter(b => b.fieldId===field.id && b.date===viewDate);
-          const isBlocked  = dayBlocks.some(b => b.type==="full" || !b.startTime);
-          const dayGames   = games.filter(g => g.fieldId===field.id && g.date===viewDate);
-          const allBlocks  = blocked.filter(b => b.fieldId===field.id)
+          const cap      = field.practiceCapacity ?? 2;
+          const slotInfo = getSlotStatus(field);
+          const allBlocks = blocked.filter(b => b.fieldId===field.id)
             .sort((a,b) => a.date.localeCompare(b.date));
-          const statusColor = isBlocked ? C.danger : (dayGames.length||dayBlocks.length) ? C.warn : C.success;
-          const statusLabel = isBlocked ? "🚫 Blocked"
-            : dayBlocks.length ? `⚠️ ${dayBlocks.length} window${dayBlocks.length>1?"s":""}`
-            : dayGames.length ? `⚠️ ${dayGames.length} Game${dayGames.length>1?"s":""}` : "✅ Available";
 
           return (
             <div key={field.id} style={{ background:C.white, borderRadius:12, border:`1px solid ${C.border}`,
               overflow:"hidden", boxShadow:"0 1px 4px rgba(0,0,0,0.05)" }}>
-              <div style={{ padding:"14px 16px", borderBottom:`3px solid ${statusColor}` }}>
+              <div style={{ padding:"14px 16px", borderBottom:`3px solid ${slotInfo.color}` }}>
                 <div style={{ display:"flex", justifyContent:"space-between", alignItems:"flex-start" }}>
                   <div>
                     <div style={{ fontWeight:700, fontSize:14, color:C.text }}>{field.name}</div>
@@ -841,52 +698,41 @@ function FieldsManager({ fields, blocked, games, upFields, upBlocked, activeLeag
                     <span key={t} style={{ fontSize:11, padding:"2px 7px", borderRadius:10,
                       background:"#EEF2FF", color:"#4F46E5", fontWeight:600 }}>{t}</span>
                   ))}
+                  <span style={{ fontSize:10, padding:"2px 7px", borderRadius:10,
+                    background:"#F3F4F6", color:C.sub, fontWeight:600 }}>
+                    {cap === 1 ? "1 practice slot" : `${cap} practice slots`}
+                  </span>
                   <span style={{ marginLeft:"auto", fontSize:11, padding:"3px 9px", borderRadius:10,
-                    background:`${statusColor}18`, color:statusColor, fontWeight:700 }}>{statusLabel}</span>
+                    background:`${slotInfo.color}18`, color:slotInfo.color, fontWeight:700 }}>
+                    {slotInfo.label}
+                  </span>
                 </div>
               </div>
 
-              {dayGames.length > 0 && (
-                <div style={{ padding:"10px 16px", background:"#FFFBEB", borderBottom:`1px solid ${C.border}` }}>
-                  {dayGames.map(g => (
-                    <div key={g.id} style={{ fontSize:12, color:C.sub, padding:"3px 0" }}>
-                      {g.time} — <strong>{g.homeTeamName}</strong> vs {g.awayTeamName}
-                      <span style={{ marginLeft:6, background:C.red, color:"#fff",
-                        fontSize:10, padding:"1px 6px", borderRadius:8 }}>{g.ageGroup}</span>
-                    </div>
-                  ))}
-                </div>
-              )}
-
-              {dayBlocks.length > 0 && !isBlocked && (
-                <div style={{ padding:"10px 16px", background:"#FFF1F2", borderBottom:`1px solid ${C.border}` }}>
-                  {dayBlocks.map(b => (
-                    <div key={b.id} style={{ fontSize:12, color:C.danger, padding:"2px 0" }}>
-                      🚫 {b.startTime}–{b.endTime}{b.reason ? ` · ${b.reason}` : ""}
-                    </div>
-                  ))}
-                </div>
-              )}
-
+              {/* All blocks for this field */}
               <div style={{ padding:"10px 16px" }}>
                 {allBlocks.length > 0 && (
                   <div style={{ marginBottom:8 }}>
                     <div style={{ fontSize:11, fontWeight:700, color:C.muted, letterSpacing:0.5, marginBottom:6 }}>
-                      BLOCKED SLOTS
+                      SCHEDULE ({allBlocks.length})
                     </div>
-                    {allBlocks.slice(0,4).map(b => (
-                      <div key={b.id} style={{ display:"flex", justifyContent:"space-between",
-                        alignItems:"flex-start", fontSize:12, color:C.text, padding:"3px 0",
-                        borderBottom:`1px solid ${C.border}` }}>
-                        <div>
-                          <div style={{ fontWeight:500 }}>{fmtBlock(b)}</div>
-                          {b.reason && <div style={{ fontSize:11, color:C.muted }}>{b.reason}</div>}
+                    {allBlocks.slice(0,4).map(b => {
+                      const typeColor = b.eventType==="game" ? C.warn : b.eventType==="practice" ? C.success : C.danger;
+                      const typeLabel = b.eventType==="game" ? "⚽" : b.eventType==="practice" ? "🏃" : "🚫";
+                      return (
+                        <div key={b.id} style={{ display:"flex", justifyContent:"space-between",
+                          alignItems:"flex-start", fontSize:12, color:C.text, padding:"3px 0",
+                          borderBottom:`1px solid ${C.border}` }}>
+                          <div>
+                            <div style={{ fontWeight:500 }}>{typeLabel} {fmtBlock(b)}</div>
+                            {b.reason && <div style={{ fontSize:11, color:C.muted }}>{b.reason}</div>}
+                          </div>
+                          <button onClick={() => unblock(b.id)} style={{
+                            color:C.danger, background:"none", border:"none", cursor:"pointer",
+                            fontSize:11, flexShrink:0, marginLeft:8 }}>✕</button>
                         </div>
-                        <button onClick={() => unblock(b.id)} style={{
-                          color:C.danger, background:"none", border:"none", cursor:"pointer",
-                          fontSize:11, flexShrink:0, marginLeft:8 }}>✕</button>
-                      </div>
-                    ))}
+                      );
+                    })}
                     {allBlocks.length > 4 && (
                       <div style={{ fontSize:11, color:C.muted, padding:"3px 0" }}>+{allBlocks.length-4} more…</div>
                     )}
@@ -903,6 +749,7 @@ function FieldsManager({ fields, blocked, games, upFields, upBlocked, activeLeag
         })}
       </div>
 
+      {/* Modals */}
       {modal!==null && (
         <Modal title={modal.id ? "Edit Venue" : "Add Venue"} onClose={() => setModal(null)}>
           <FieldForm initial={modal} onSave={handleSave} onClose={() => setModal(null)} activeLeague={activeLeague} />
@@ -960,6 +807,7 @@ function FieldForm({ initial, onSave, onClose, activeLeague }) {
   const [v, setV] = useState({
     name:"", location:"", address:"",
     types: isFutsal ? ["gym"] : ["4v4","7v7"], isGym: isFutsal,
+    practiceCapacity: 2,
     ...initial
   });
   const set = k => e => setV(p => ({...p, [k]:e.target.value}));
@@ -975,19 +823,38 @@ function FieldForm({ initial, onSave, onClose, activeLeague }) {
           🏟️ <strong>Gym / Indoor Venue</strong> — no field format required for Futsal
         </div>
       ) : (
-        <div>
-          <Label>SUPPORTED FORMATS</Label>
-          <div style={{ display:"flex", gap:8, marginTop:8 }}>
-            {ALL_TYPES.map(t => (
-              <button key={t} onClick={() => toggleType(t)} style={{
-                flex:1, padding:"8px", border:`1px solid ${v.types.includes(t)?C.red:C.border}`,
-                background:v.types.includes(t)?C.red:C.white,
-                color:v.types.includes(t)?C.white:C.sub,
-                borderRadius:8, fontSize:12, fontWeight:600, cursor:"pointer"
-              }}>{t}</button>
-            ))}
+        <>
+          <div>
+            <Label>SUPPORTED FORMATS</Label>
+            <div style={{ display:"flex", gap:8, marginTop:8 }}>
+              {ALL_TYPES.map(t => (
+                <button key={t} onClick={() => toggleType(t)} style={{
+                  flex:1, padding:"8px", border:`1px solid ${v.types.includes(t)?C.red:C.border}`,
+                  background:v.types.includes(t)?C.red:C.white,
+                  color:v.types.includes(t)?C.white:C.sub,
+                  borderRadius:8, fontSize:12, fontWeight:600, cursor:"pointer"
+                }}>{t}</button>
+              ))}
+            </div>
           </div>
-        </div>
+          <div>
+            <Label>PRACTICE SLOTS (teams that can share simultaneously)</Label>
+            <div style={{ display:"flex", gap:8, marginTop:8 }}>
+              {[1,2].map(n => (
+                <button key={n} onClick={() => setV(p=>({...p,practiceCapacity:n}))} style={{
+                  flex:1, padding:"9px",
+                  border:`1px solid ${v.practiceCapacity===n?"#8B5CF6":C.border}`,
+                  background:v.practiceCapacity===n?"#8B5CF6":C.white,
+                  color:v.practiceCapacity===n?C.white:C.sub,
+                  borderRadius:8, fontSize:13, fontWeight:600, cursor:"pointer"
+                }}>{n === 1 ? "1 — Exclusive" : "2 — Split field"}</button>
+              ))}
+            </div>
+            <div style={{ fontSize:11, color:C.muted, marginTop:6 }}>
+              Most outdoor fields allow 2 teams to practice simultaneously on opposite halves.
+            </div>
+          </div>
+        </>
       )}
       <div style={{ display:"flex", gap:10, marginTop:6 }}>
         <Btn onClick={() => v.name && v.location && onSave({...v, types: isFutsal ? ["gym"] : v.types})} full>Save Venue</Btn>
@@ -1034,14 +901,18 @@ function ScheduleViewer({ games, upGames }) {
     URL.revokeObjectURL(url);
   };
 
+  // Age groups present in this league's games
   const ageGroupsInGames = [...new Set(games.map(g => g.ageGroup))].sort();
+
   const sColor = s => s==="scheduled"?"#DCFCE7":s==="rescheduled"?"#FEF3C7":s==="cancelled"?"#FEE2E2":"#F3F4F6";
   const sTColor = s => s==="scheduled"?C.success:s==="rescheduled"?C.warn:s==="cancelled"?C.danger:C.muted;
 
   return (
     <div>
       <PageHeader title="Schedule" subtitle={`${games.length} total games · ${filtered.length} shown`}
-        action={filtered.length>0 ? <Btn onClick={exportCSV} outline>⬇ Export CSV</Btn> : null} />
+        action={filtered.length>0
+          ? <Btn onClick={exportCSV} outline>⬇ Export CSV</Btn>
+          : null} />
 
       <div style={{ display:"flex", gap:8, marginBottom:20, flexWrap:"wrap", alignItems:"center" }}>
         <div style={{ display:"flex", gap:6 }}>
@@ -1113,11 +984,11 @@ function ScheduleGenerator({ teams, fields, games, upGames, onDone, activeLeague
   const leagueAGs = activeLeague?.ageGroups || AGE_GROUPS;
   const fmtMap    = getFormatMap(activeLeague);
 
-  const [ageGroup,      setAgeGroup]      = useState(leagueAGs[0] || "U6");
-  const [startDate,     setStartDate]     = useState("");
-  const [endDate,       setEndDate]       = useState("");
-  const [gamesPerTeam,  setGamesPerTeam]  = useState(8);
-  const [days,          setDays]          = useState([6]);
+  const [ageGroup,   setAgeGroup]   = useState(leagueAGs[0] || "U6");
+  const [startDate,  setStartDate]  = useState("");
+  const [endDate,    setEndDate]    = useState("");
+  const [numRounds,  setNumRounds]  = useState(1);
+  const [days,       setDays]       = useState([6]);
   const [slots,      setSlots]      = useState(["9:00 AM","10:30 AM","12:00 PM"]);
   const [newSlot,    setNewSlot]    = useState("");
   const [preview,    setPreview]    = useState(null);
@@ -1147,22 +1018,17 @@ function ScheduleGenerator({ teams, fields, games, upGames, onDone, activeLeague
     }
 
     const baseRounds = roundRobin(groupTeams);
-    // Build exactly gamesPerTeam rounds, cycling passes and flipping home/away each pass
+    // Build all rounds — swap home/away on even passes for fairness
     const allRounds = [];
-    let pass = 0;
-    while (allRounds.length < gamesPerTeam) {
-      const remaining = gamesPerTeam - allRounds.length;
-      const slice = baseRounds.slice(0, remaining);
-      if (pass % 2 === 0) allRounds.push(...slice);
-      else allRounds.push(...slice.map(r => r.map(([h,a]) => [a,h])));
-      pass++;
-      if (!baseRounds.length) break;
+    for (let pass = 0; pass < numRounds; pass++) {
+      if (pass % 2 === 0) allRounds.push(...baseRounds);
+      else allRounds.push(...baseRounds.map(r => r.map(([h,a]) => [a,h])));
     }
 
     const dates = gameDates(startDate, endDate, days);
     if (!dates.length) { setErr("No valid game dates in selected range for chosen day(s)."); return; }
-    if (dates.length < gamesPerTeam) {
-      setErr(`⚠️ Only ${dates.length} game dates available but ${gamesPerTeam} games/team needed. Add more dates or reduce games per team.`);
+    if (dates.length < allRounds.length) {
+      setErr(`⚠️ Only ${dates.length} game dates available but ${allRounds.length} rounds needed. Some rounds won't be scheduled.`);
     }
 
     const newGames = [];
@@ -1191,8 +1057,10 @@ function ScheduleGenerator({ teams, fields, games, upGames, onDone, activeLeague
   };
 
   const toggleDay = d => setDays(p => p.includes(d) ? p.filter(x=>x!==d) : [...p,d]);
+  const baseRoundCount = roundRobin(groupTeams).length;
+  const totalRounds    = baseRoundCount * numRounds;
   const totalGames     = groupTeams.length > 1
-    ? (groupTeams.length % 2 === 0 ? groupTeams.length/2 : Math.floor(groupTeams.length/2)) * gamesPerTeam
+    ? (groupTeams.length % 2 === 0 ? groupTeams.length/2 : Math.floor(groupTeams.length/2)) * totalRounds
     : 0;
 
   return (
@@ -1201,6 +1069,7 @@ function ScheduleGenerator({ teams, fields, games, upGames, onDone, activeLeague
         subtitle={`${activeLeague?.name||"League"} · auto-build round-robin schedules`} />
       <div style={{ display:"grid", gridTemplateColumns:"340px 1fr", gap:20, alignItems:"start" }}>
 
+        {/* Config panel */}
         <div style={{ background:C.white, borderRadius:12, padding:22, border:`1px solid ${C.border}` }}>
           <SectionLabel>AGE GROUP</SectionLabel>
           <div style={{ display:"flex", gap:8, marginBottom:16, flexWrap:"wrap" }}>
@@ -1214,22 +1083,26 @@ function ScheduleGenerator({ teams, fields, games, upGames, onDone, activeLeague
           </div>
           <div style={{ fontSize:12, color:C.muted, marginBottom:18, padding:"8px 10px",
             background:C.bg, borderRadius:8 }}>
-            {groupTeams.length} teams · {format} format · {totalGames} total games
+            {groupTeams.length} teams · {format} format ·&nbsp;
+            {baseRoundCount} rounds/pass · {totalGames} total games
           </div>
 
+          {/* Number of rounds */}
           <div style={{ marginBottom:16 }}>
-            <SectionLabel>GAMES PER TEAM THIS SEASON</SectionLabel>
-            <div style={{ display:"flex", gap:6, marginTop:8, flexWrap:"wrap" }}>
-              {[6,7,8,9,10].map(n => (
-                <button key={n} onClick={() => { setGamesPerTeam(n); setPreview(null); }} style={{
-                  flex:1, padding:"9px", border:`1px solid ${gamesPerTeam===n?C.red:C.border}`,
-                  background:gamesPerTeam===n?C.red:C.white, color:gamesPerTeam===n?C.white:C.sub,
+            <SectionLabel>NUMBER OF ROUNDS</SectionLabel>
+            <div style={{ display:"flex", gap:8, marginTop:8 }}>
+              {[1,2,3,4].map(n => (
+                <button key={n} onClick={() => { setNumRounds(n); setPreview(null); }} style={{
+                  flex:1, padding:"9px", border:`1px solid ${numRounds===n?C.red:C.border}`,
+                  background:numRounds===n?C.red:C.white, color:numRounds===n?C.white:C.sub,
                   borderRadius:8, fontSize:14, fontWeight:700, cursor:"pointer"
                 }}>{n}</button>
               ))}
             </div>
             <div style={{ fontSize:11, color:C.muted, marginTop:6 }}>
-              Each team plays {gamesPerTeam} games · {totalGames} games on the schedule
+              {numRounds===1?"Each team plays every other team once.":
+               numRounds===2?"Double round-robin — home/away swapped in 2nd pass.":
+               `${numRounds} passes · ${totalRounds} total rounds needed.`}
             </div>
           </div>
 
@@ -1291,6 +1164,7 @@ function ScheduleGenerator({ teams, fields, games, upGames, onDone, activeLeague
           </button>
         </div>
 
+        {/* Preview panel */}
         <div>
           {saved ? (
             <div style={{ background:"#DCFCE7", border:`1px solid ${C.success}`, borderRadius:12,
@@ -1315,7 +1189,7 @@ function ScheduleGenerator({ teams, fields, games, upGames, onDone, activeLeague
               <div style={{ display:"flex", justifyContent:"space-between", alignItems:"center", marginBottom:14 }}>
                 <div>
                   <div style={{ fontFamily:"Oswald,sans-serif", fontSize:20, color:C.navy }}>
-                    {ageGroup} PREVIEW — {preview.length} GAMES · {gamesPerTeam} GAMES/TEAM
+                    {ageGroup} PREVIEW — {preview.length} GAMES · {numRounds} ROUND{numRounds>1?"S":""}
                   </div>
                   <div style={{ fontSize:13, color:C.muted, marginTop:2 }}>
                     {new Set(preview.map(g=>g.date)).size} game days · {fields.filter(f=>f.types.includes(format)).length} compatible fields
@@ -1364,8 +1238,7 @@ function ScheduleGenerator({ teams, fields, games, upGames, onDone, activeLeague
 /* ═══════════════════════════════════════════════════════════
    COACH DASHBOARD
 ═══════════════════════════════════════════════════════════ */
-function CoachDashboard({ user, teams, fields, games, blocked, practices, upPractices,
-                          requests, upRequests, onLogout }) {
+function CoachDashboard({ user, teams, fields, games, blocked, practices, upPractices, onLogout }) {
   const [tab, setTab] = useState("schedule");
   const team       = teams.find(t => t.id === user.teamId);
   const myGames    = games
@@ -1412,6 +1285,7 @@ function CoachDashboard({ user, teams, fields, games, blocked, practices, upPrac
             }}><span style={{ fontSize:16 }}>{n.icon}</span>{n.label}</button>
           ))}
         </nav>
+        {/* Season summary */}
         <div style={{ padding:"14px", borderTop:"1px solid rgba(255,255,255,0.07)",
           borderBottom:"1px solid rgba(255,255,255,0.07)" }}>
           {[
@@ -1465,8 +1339,7 @@ function CoachDashboard({ user, teams, fields, games, blocked, practices, upPrac
         {tab==="practices" && (
           <PracticesCoach
             user={user} team={team} practices={myPractices} allPractices={practices}
-            fields={fields} blocked={blocked} games={games}
-            upPractices={upPractices} requests={requests} upRequests={upRequests} />
+            fields={fields} blocked={blocked} games={games} upPractices={upPractices} />
         )}
         {tab==="fields" && (
           <FieldCalendarView fields={fields} blocked={blocked} games={games} practices={practices} />
@@ -1485,6 +1358,7 @@ function GameCard({ game, teamId, past }) {
     <div style={{ background:C.white, borderRadius:12, padding:"16px 20px",
       border:`1px solid ${C.border}`, display:"flex", alignItems:"center", gap:16,
       boxShadow:"0 1px 4px rgba(0,0,0,0.04)" }}>
+      {/* Date block */}
       <div style={{ textAlign:"center", minWidth:52, flexShrink:0 }}>
         <div style={{ fontFamily:"Oswald,sans-serif", fontSize:26, color:C.navy, lineHeight:1 }}>{d.getDate()}</div>
         <div style={{ fontSize:11, fontWeight:700, color:C.muted, textTransform:"uppercase" }}>
@@ -1535,23 +1409,29 @@ function FieldCalendarView({ fields, blocked, games, practices = [] }) {
           {new Date(date+"T12:00:00").toLocaleDateString("en-US",{weekday:"long",month:"long",day:"numeric",year:"numeric"})}
         </span>
         <div style={{ marginLeft:"auto", display:"flex", gap:12, fontSize:12 }}>
-          {[["✅","Available"],["⚽","Game"],["🏃","Practice"],["🚫","Blocked"]].map(([e,l]) => (
+          {[["✅","Open"],["⚡","Partial"],["⚠️","Full/Game"],["🚫","Blocked"]].map(([e,l]) => (
             <span key={l} style={{ color:C.muted }}>{e} {l}</span>
           ))}
         </div>
       </div>
       <div style={{ display:"grid", gridTemplateColumns:"repeat(auto-fill,minmax(260px,1fr))", gap:12 }}>
         {fields.map(field => {
+          const cap        = field.practiceCapacity ?? 2;
           const fBlocks    = dayBlocked.filter(b => b.fieldId===field.id);
           const isFullDay  = fBlocks.some(b => b.type==="full" || !b.startTime);
-          const fWindows   = fBlocks.filter(b => b.type==="window" && b.startTime);
+          const gameBlocks = fBlocks.filter(b => (b.eventType==="game"||b.eventType==="unavailable") && b.type==="window");
+          const pracBlocks = fBlocks.filter(b => b.eventType==="practice" && b.type==="window");
           const fGames     = dayGames.filter(g => g.fieldId===field.id);
           const fPractices = dayPractices.filter(p => p.fieldId===field.id);
-          const busy       = fGames.length + fPractices.length;
-          const borderCol  = isFullDay ? C.danger : (fWindows.length||busy) ? C.warn : C.success;
-          const statusLabel = isFullDay ? "🚫 BLOCKED ALL DAY"
-            : fWindows.length ? `⚠️ ${fWindows.length} TIME BLOCK${fWindows.length>1?"S":""}`
-            : busy ? `⚠️ ${busy} BOOKING${busy>1?"S":""}` : "✅ OPEN";
+          const pracSlotsUsed = pracBlocks.length + fPractices.length;
+          const hasGame    = fGames.length > 0 || gameBlocks.length > 0;
+
+          let borderCol, statusLabel;
+          if (isFullDay)          { borderCol=C.danger;    statusLabel="🚫 BLOCKED ALL DAY"; }
+          else if (hasGame)       { borderCol=C.warn;      statusLabel=`⚽ GAME SCHEDULED`; }
+          else if (pracSlotsUsed >= cap) { borderCol=C.warn; statusLabel=`⚠️ FULL (${pracSlotsUsed}/${cap} slots)`; }
+          else if (pracSlotsUsed > 0)    { borderCol="#8B5CF6"; statusLabel=`⚡ ${pracSlotsUsed}/${cap} SLOTS USED`; }
+          else                    { borderCol=C.success;   statusLabel="✅ OPEN"; }
 
           return (
             <div key={field.id} style={{ background:C.white, borderRadius:12, overflow:"hidden",
@@ -1574,12 +1454,13 @@ function FieldCalendarView({ fields, blocked, games, practices = [] }) {
                   <span style={{ marginLeft:"auto", fontSize:11, fontWeight:700, color:borderCol }}>{statusLabel}</span>
                 </div>
               </div>
-              {fWindows.length > 0 && (
-                <div style={{ borderTop:`1px solid ${C.border}`, padding:"8px 14px", background:"#FFF1F2" }}>
-                  <div style={{ fontSize:10, fontWeight:700, color:C.danger, letterSpacing:0.5, marginBottom:4 }}>🚫 BLOCKED WINDOWS</div>
-                  {fWindows.map(b => (
-                    <div key={b.id} style={{ fontSize:12, color:C.danger, padding:"2px 0" }}>
-                      {b.startTime}–{b.endTime}{b.reason ? ` · ${b.reason}` : ""}
+              {/* Game blocks from schedule */}
+              {gameBlocks.length > 0 && (
+                <div style={{ borderTop:`1px solid ${C.border}`, padding:"8px 14px", background:"#FFFBEB" }}>
+                  <div style={{ fontSize:10, fontWeight:700, color:C.warn, letterSpacing:0.5, marginBottom:4 }}>⚽ SCHEDULED GAMES</div>
+                  {gameBlocks.map(b => (
+                    <div key={b.id} style={{ fontSize:12, color:C.sub, padding:"2px 0" }}>
+                      {b.startTime}–{b.endTime} · {b.reason}
                     </div>
                   ))}
                 </div>
@@ -1596,9 +1477,17 @@ function FieldCalendarView({ fields, blocked, games, practices = [] }) {
                   ))}
                 </div>
               )}
-              {fPractices.length > 0 && (
+              {(fPractices.length > 0 || pracBlocks.length > 0) && (
                 <div style={{ borderTop:`1px solid ${C.border}`, padding:"8px 14px", background:"#F0FDF4" }}>
-                  <div style={{ fontSize:10, fontWeight:700, color:C.success, letterSpacing:0.5, marginBottom:4 }}>🏃 PRACTICES</div>
+                  <div style={{ fontSize:10, fontWeight:700, color:C.success, letterSpacing:0.5, marginBottom:4 }}>
+                    🏃 PRACTICES · {pracSlotsUsed}/{cap} slots used
+                    {pracSlotsUsed < cap && <span style={{ color:"#8B5CF6", marginLeft:6 }}>· {cap-pracSlotsUsed} slot{cap-pracSlotsUsed>1?"s":""} still open</span>}
+                  </div>
+                  {pracBlocks.map(b => (
+                    <div key={b.id} style={{ fontSize:12, color:C.sub, padding:"2px 0" }}>
+                      {b.startTime}–{b.endTime} · <strong>{b.reason}</strong>
+                    </div>
+                  ))}
                   {fPractices.map(p => (
                     <div key={p.id} style={{ fontSize:12, color:C.sub, padding:"2px 0" }}>
                       {p.time} · 1 hr — <strong>{p.teamName}</strong>
@@ -1608,7 +1497,7 @@ function FieldCalendarView({ fields, blocked, games, practices = [] }) {
                   ))}
                 </div>
               )}
-              {!isFullDay && !fWindows.length && !busy && (
+              {!isFullDay && !hasGame && pracSlotsUsed === 0 && (
                 <div style={{ borderTop:`1px solid ${C.border}`, padding:"10px 14px" }}>
                   <div style={{ fontSize:12, color:C.muted }}>No bookings scheduled</div>
                 </div>
@@ -1622,7 +1511,7 @@ function FieldCalendarView({ fields, blocked, games, practices = [] }) {
 }
 
 /* ═══════════════════════════════════════════════════════════
-   PRACTICES — ADMIN VIEW
+   PRACTICES — ADMIN VIEW (read-only overview of all teams)
 ═══════════════════════════════════════════════════════════ */
 function PracticesAdmin({ practices, teams, fields, upPractices }) {
   const [filterAG, setFilterAG] = useState("All");
@@ -1694,133 +1583,89 @@ function PracticesAdmin({ practices, teams, fields, upPractices }) {
 }
 
 /* ═══════════════════════════════════════════════════════════
-   PRACTICES — COACH VIEW  (now a field request flow)
+   PRACTICES — COACH VIEW (full CRUD for own team)
 ═══════════════════════════════════════════════════════════ */
-function PracticesCoach({ user, team, practices, allPractices, fields, blocked, games,
-                          upPractices, requests, upRequests }) {
+function PracticesCoach({ user, team, practices, allPractices, fields, blocked, games, upPractices }) {
   const [modal, setModal] = useState(null);
-
-  const myRequests = requests
-    .filter(r => r.teamId === user.teamId)
-    .sort((a,b) => b.id.localeCompare(a.id));
 
   const upcoming = practices.filter(p => new Date(p.date+"T23:59:59") >= new Date());
   const past     = practices.filter(p => new Date(p.date+"T23:59:59") <  new Date());
 
-  const pending  = myRequests.filter(r => r.status === "pending");
-  const decided  = myRequests.filter(r => r.status !== "pending");
-
-  const handleSubmit = async (req) => {
+  const handleSave = async (p) => {
     const full = {
-      ...req, id: uid(),
-      teamId:     user.teamId,
-      teamName:   team?.name||"My Team",
-      ageGroup:   team?.ageGroup||"",
-      coachName:  team?.coachName||user.name,
-      coachEmail: user.coachEmail||team?.coachEmail||"",
-      leagueId:   team?.leagueId||"",
-      status:     "pending",
+      ...p, id: p.id||uid(),
+      teamId:    user.teamId,
+      teamName:  team?.name||"My Team",
+      ageGroup:  team?.ageGroup||"",
+      coachName: team?.coachName||user.name,
+      leagueId:  team?.leagueId||user.leagueId||"",
     };
-    await upRequests([...requests, full]);
-
-    // Email field scheduler
-    await sendEmail({
-      to: SCHED_EMAIL,
-      subject: `New Practice Request — ${full.teamName}`,
-      html: `
-        <h2>New Field Practice Request</h2>
-        <p><strong>Team:</strong> ${full.teamName} (${full.ageGroup})</p>
-        <p><strong>Coach:</strong> ${full.coachName}</p>
-        <p><strong>Requested Field:</strong> ${full.fieldName}</p>
-        <p><strong>Date:</strong> ${new Date(full.date+"T12:00:00").toLocaleDateString("en-US",{weekday:"long",month:"long",day:"numeric",year:"numeric"})}</p>
-        <p><strong>Time:</strong> ${full.startTime} – ${full.endTime}</p>
-        ${full.notes ? `<p><strong>Notes:</strong> ${full.notes}</p>` : ""}
-        <p><a href="${window.location.origin}">Log in to review →</a></p>
-      `,
-    });
+    const updated = p.id
+      ? allPractices.map(x => x.id===p.id ? full : x)
+      : [...allPractices, full];
+    await upPractices(updated);
     setModal(null);
   };
 
-  const cancelRequest = async (id) => {
-    if (window.confirm("Cancel this field request?"))
-      await upRequests(requests.filter(r => r.id !== id));
-  };
-
-  const delPractice = async id => {
+  const del = async id => {
     if (window.confirm("Delete this practice?"))
-      await upPractices(allPractices.filter(p => p.id !== id));
+      await upPractices(allPractices.filter(p => p.id!==id));
   };
 
   return (
     <div>
-      <PageHeader title="Practices & Field Requests"
-        subtitle={`${upcoming.length} confirmed · ${pending.length} pending approval`}
-        action={<Btn onClick={() => setModal({})}>＋ Request Field</Btn>} />
+      <PageHeader title="Practices"
+        subtitle={`${upcoming.length} upcoming · ${past.length} past`}
+        action={<Btn onClick={() => setModal({})}>＋ Schedule Practice</Btn>} />
 
-      {/* Pending requests */}
-      {pending.length > 0 && (
-        <div style={{ marginBottom:28 }}>
-          <SectionLabel style={{ marginBottom:10 }}>🟡 AWAITING APPROVAL</SectionLabel>
-          <div style={{ display:"flex", flexDirection:"column", gap:10, marginTop:10 }}>
-            {pending.map(r => (
-              <RequestStatusCard key={r.id} req={r} onCancel={() => cancelRequest(r.id)} />
-            ))}
+      {practices.length===0
+        ? (
+          <div style={{ textAlign:"center", padding:"60px 20px", background:C.white,
+            borderRadius:12, border:`2px dashed ${C.border}` }}>
+            <div style={{ fontSize:44, marginBottom:14 }}>🏃</div>
+            <div style={{ fontFamily:"Oswald,sans-serif", fontSize:20, color:C.navy, marginBottom:8 }}>
+              NO PRACTICES YET
+            </div>
+            <div style={{ fontSize:14, color:C.muted, marginBottom:20 }}>
+              Schedule your first practice — pick a date, time, field, and duration.
+            </div>
+            <Btn onClick={() => setModal({})}>＋ Schedule First Practice</Btn>
           </div>
-        </div>
-      )}
+        ) : (
+          <div>
+            {upcoming.length > 0 && (
+              <div style={{ marginBottom:28 }}>
+                <SectionLabel style={{ marginBottom:12 }}>UPCOMING PRACTICES</SectionLabel>
+                <div style={{ display:"flex", flexDirection:"column", gap:10, marginTop:10 }}>
+                  {upcoming.map(p => (
+                    <PracticeCard key={p.id} practice={p}
+                      onEdit={() => setModal(p)} onDelete={() => del(p.id)} />
+                  ))}
+                </div>
+              </div>
+            )}
+            {past.length > 0 && (
+              <div style={{ opacity:0.6 }}>
+                <SectionLabel style={{ marginBottom:12 }}>PAST PRACTICES</SectionLabel>
+                <div style={{ display:"flex", flexDirection:"column", gap:10, marginTop:10 }}>
+                  {past.map(p => (
+                    <PracticeCard key={p.id} practice={p}
+                      onEdit={() => setModal(p)} onDelete={() => del(p.id)} past />
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        )
+      }
 
-      {/* Confirmed practices */}
-      {upcoming.length > 0 && (
-        <div style={{ marginBottom:28 }}>
-          <SectionLabel style={{ marginBottom:10 }}>✅ CONFIRMED PRACTICES</SectionLabel>
-          <div style={{ display:"flex", flexDirection:"column", gap:10, marginTop:10 }}>
-            {upcoming.map(p => (
-              <PracticeCard key={p.id} practice={p} onDelete={() => delPractice(p.id)} />
-            ))}
-          </div>
-        </div>
-      )}
-
-      {/* Decided requests (denied / alternatives offered) */}
-      {decided.filter(r => r.status !== "approved").length > 0 && (
-        <div style={{ marginBottom:28 }}>
-          <SectionLabel style={{ marginBottom:10 }}>📋 PAST REQUESTS</SectionLabel>
-          <div style={{ display:"flex", flexDirection:"column", gap:10, marginTop:10, opacity:0.7 }}>
-            {decided.filter(r => r.status !== "approved").map(r => (
-              <RequestStatusCard key={r.id} req={r} />
-            ))}
-          </div>
-        </div>
-      )}
-
-      {past.length > 0 && (
-        <div style={{ opacity:0.6 }}>
-          <SectionLabel style={{ marginBottom:10 }}>PAST PRACTICES</SectionLabel>
-          <div style={{ display:"flex", flexDirection:"column", gap:10, marginTop:10 }}>
-            {past.map(p => <PracticeCard key={p.id} practice={p} past />)}
-          </div>
-        </div>
-      )}
-
-      {!pending.length && !upcoming.length && !past.length && (
-        <div style={{ textAlign:"center", padding:"60px 20px", background:C.white,
-          borderRadius:12, border:`2px dashed ${C.border}` }}>
-          <div style={{ fontSize:44, marginBottom:14 }}>🏃</div>
-          <div style={{ fontFamily:"Oswald,sans-serif", fontSize:20, color:C.navy, marginBottom:8 }}>
-            NO PRACTICES YET
-          </div>
-          <div style={{ fontSize:14, color:C.muted, marginBottom:20 }}>
-            Submit a field request and the field scheduler will confirm your time.
-          </div>
-          <Btn onClick={() => setModal({})}>＋ Request a Field</Btn>
-        </div>
-      )}
-
-      {modal !== null && (
-        <Modal title="Request Practice Field" onClose={() => setModal(null)}>
-          <FieldRequestForm
-            fields={fields} blocked={blocked} games={games} requests={requests}
-            teamId={user.teamId} onSave={handleSubmit} onClose={() => setModal(null)} />
+      {modal!==null && (
+        <Modal title={modal.id ? "Edit Practice" : "Schedule Practice"} onClose={() => setModal(null)}>
+          <PracticeForm
+            initial={modal} fields={fields} blocked={blocked}
+            games={games} allPractices={allPractices}
+            teamId={user.teamId}
+            onSave={handleSave} onClose={() => setModal(null)} />
         </Modal>
       )}
     </div>
@@ -1866,22 +1711,44 @@ function PracticeForm({ initial, fields, blocked, games, allPractices, teamId, o
   });
   const set = k => e => setV(p => ({...p, [k]:e.target.value}));
 
-  const getFieldBlockStatus = (fieldId) => {
-    if (!v.date) return { blocked:false, windows:[] };
+  // Returns { status, slotsUsed, capacity, conflictMsg }
+  const getFieldAvailability = (fieldId) => {
+    if (!v.date || !v.time) return { status:"unknown" };
+    const field = fields.find(f => f.id===fieldId);
+    const cap = field?.practiceCapacity ?? 2;
     const dayBlocks = blocked.filter(b => b.fieldId===fieldId && b.date===v.date);
-    const fullDay   = dayBlocks.some(b => b.type==="full" || !b.startTime);
-    if (fullDay) return { blocked:true, windows:[] };
-    const overlapping = v.time
-      ? dayBlocks.filter(b => b.type==="window" && practiceOverlapsBlock(v.time, b))
-      : [];
-    return { blocked:false, windows:overlapping };
-  };
 
-  const fieldBusy = (fieldId) => {
-    if (!v.date) return [];
-    const fGames     = games.filter(g => g.fieldId===fieldId && g.date===v.date);
-    const fPractices = allPractices.filter(p => p.fieldId===fieldId && p.date===v.date && p.id!==initial?.id);
-    return [...fGames.map(g=>`⚽ ${g.time} Game`), ...fPractices.map(p=>`🏃 ${p.time} ${p.teamName}`)];
+    // Full-day hard block
+    if (dayBlocks.some(b => b.type==="full" || !b.startTime))
+      return { status:"blocked", slotsUsed:cap, capacity:cap, conflictMsg:"This field is blocked all day." };
+
+    // Overlapping game or unavailable blocks → no go
+    const gameOverlap = dayBlocks.filter(b =>
+      (b.eventType==="game" || b.eventType==="unavailable" || !b.eventType) &&
+      b.type==="window" && practiceOverlapsBlock(v.time, b)
+    );
+    if (gameOverlap.length)
+      return { status:"blocked", slotsUsed:cap, capacity:cap,
+        conflictMsg:`Conflicts with: ${gameOverlap.map(w=>`${w.startTime}–${w.endTime}${w.reason?` (${w.reason})`:""}`).join(", ")}` };
+
+    // Count overlapping practice slots already booked
+    const practiceOverlap = dayBlocks.filter(b =>
+      b.eventType==="practice" && b.type==="window" && practiceOverlapsBlock(v.time, b)
+    );
+    const myPracticesOverlap = allPractices.filter(p =>
+      p.fieldId===fieldId && p.date===v.date && p.id!==initial?.id &&
+      practiceOverlapsBlock(v.time, { type:"window", startTime:p.time,
+        endTime: minToTime(timeToMin(p.time) + (p.duration||60)) })
+    );
+    const slotsUsed = practiceOverlap.length + myPracticesOverlap.length;
+
+    if (slotsUsed >= cap)
+      return { status:"full", slotsUsed, capacity:cap,
+        conflictMsg:`Both practice slots are taken for this time.` };
+    if (slotsUsed > 0)
+      return { status:"partial", slotsUsed, capacity:cap,
+        conflictMsg:null };
+    return { status:"open", slotsUsed:0, capacity:cap, conflictMsg:null };
   };
 
   const handleFieldChange = (e) => {
@@ -1889,7 +1756,8 @@ function PracticeForm({ initial, fields, blocked, games, allPractices, teamId, o
     setV(p => ({...p, fieldId:e.target.value, fieldName:f?.name||""}));
   };
 
-  const valid = v.date && v.time && v.fieldId;
+  const avail = v.fieldId && v.date && v.time ? getFieldAvailability(v.fieldId) : null;
+  const valid = v.date && v.time && v.fieldId && avail?.status !== "blocked" && avail?.status !== "full";
 
   return (
     <div style={{ display:"flex", flexDirection:"column", gap:16 }}>
@@ -1899,6 +1767,7 @@ function PracticeForm({ initial, fields, blocked, games, allPractices, teamId, o
           onChange={set("time")} placeholder="e.g. 5:00 PM" />
       </div>
 
+      {/* Duration fixed at 1 hour */}
       <div style={{ padding:"10px 14px", background:"#F0FDF4", border:"1px solid #86EFAC",
         borderRadius:8, fontSize:13, color:"#166534", display:"flex", alignItems:"center", gap:8 }}>
         ⏱ <strong>Duration: 1 hour</strong> &nbsp;(fixed for all rec practices)
@@ -1912,44 +1781,43 @@ function PracticeForm({ initial, fields, blocked, games, allPractices, teamId, o
           fontFamily:"DM Sans,sans-serif", background:C.white }}>
           <option value="">— Select a field —</option>
           {fields.map(f => {
-            const { blocked:blk, windows } = getFieldBlockStatus(f.id);
-            const busy = fieldBusy(f.id);
+            const av = getFieldAvailability(f.id);
+            const suffix = av.status==="blocked" ? " 🚫 BLOCKED"
+              : av.status==="full"    ? ` ⚠️ Full (${av.slotsUsed}/${av.capacity})`
+              : av.status==="partial" ? ` ⚡ ${av.slotsUsed}/${av.capacity} slots used`
+              : av.status==="open"    ? " ✅"
+              : "";
             return (
-              <option key={f.id} value={f.id}>
-                {f.name} · {f.location}{blk?" 🚫 BLOCKED":windows.length?` ⚠️ Overlaps block`:busy.length?` ⚠️ ${busy.length} booking${busy.length>1?"s":""}` : ""}
-              </option>
+              <option key={f.id} value={f.id}>{f.name} · {f.location}{suffix}</option>
             );
           })}
         </select>
 
-        {v.fieldId && v.date && (() => {
-          const { blocked:blk, windows } = getFieldBlockStatus(v.fieldId);
-          const busy = fieldBusy(v.fieldId);
-          if (blk) return (
+        {/* Conflict / availability feedback */}
+        {v.fieldId && v.date && v.time && (() => {
+          const av = getFieldAvailability(v.fieldId);
+          if (av.status==="blocked") return (
             <div style={{ marginTop:8, padding:"10px 12px", background:"#FEF2F2",
               border:"1px solid #FCA5A5", borderRadius:8, fontSize:12, color:C.danger }}>
-              🚫 This field is blocked all day on {new Date(v.date+"T12:00:00").toLocaleDateString("en-US",{month:"short",day:"numeric"})}.
-              Please choose a different field or date.
+              🚫 {av.conflictMsg} Please choose a different field or time.
             </div>
           );
-          if (windows.length) return (
+          if (av.status==="full") return (
             <div style={{ marginTop:8, padding:"10px 12px", background:"#FEF2F2",
               border:"1px solid #FCA5A5", borderRadius:8, fontSize:12, color:C.danger }}>
-              🚫 Your practice time overlaps a blocked window:&nbsp;
-              {windows.map(w => `${w.startTime}–${w.endTime}${w.reason?` (${w.reason})`:""}`).join(", ")}.
-              Adjust your start time or pick a different field.
+              ⚠️ {av.conflictMsg} Both halves of this field are already booked.
             </div>
           );
-          if (busy.length) return (
-            <div style={{ marginTop:8, padding:"10px 12px", background:"#FFFBEB",
-              border:"1px solid #FCD34D", borderRadius:8, fontSize:12, color:"#92400E" }}>
-              ⚠️ Other bookings this day: {busy.join(", ")}. Confirm there's no time conflict.
+          if (av.status==="partial") return (
+            <div style={{ marginTop:8, padding:"10px 12px", background:"#F5F3FF",
+              border:"1px solid #C4B5FD", borderRadius:8, fontSize:12, color:"#6D28D9" }}>
+              ⚡ One team is already practicing here — <strong>you can share the other half.</strong> ({av.slotsUsed}/{av.capacity} slots used)
             </div>
           );
           return (
             <div style={{ marginTop:8, padding:"8px 12px", background:"#F0FDF4",
               border:"1px solid #86EFAC", borderRadius:8, fontSize:12, color:C.success }}>
-              ✅ Field looks open for your practice time.
+              ✅ Field is open — both practice slots available.
             </div>
           );
         })()}
@@ -1962,7 +1830,10 @@ function PracticeForm({ initial, fields, blocked, games, allPractices, teamId, o
         <Btn onClick={() => valid && onSave(v)} full disabled={!valid}>Save Practice</Btn>
         <Btn onClick={onClose} outline>Cancel</Btn>
       </div>
-      {!valid && <div style={{ fontSize:12, color:C.muted, textAlign:"center" }}>Select a date, time, and field to continue</div>}
+      {!valid && <div style={{ fontSize:12, color:C.muted, textAlign:"center" }}>
+        {!v.date||!v.time||!v.fieldId ? "Select a date, time, and field to continue"
+          : "This field is unavailable — choose a different field or time"}
+      </div>}
     </div>
   );
 }
@@ -2102,723 +1973,6 @@ function LeagueForm({ initial, onSave, onClose }) {
       <div style={{ display:"flex", gap:10, marginTop:4 }}>
         <Btn onClick={() => v.name && v.ageGroups.length && onSave(v)} full
           disabled={!v.name || !v.ageGroups.length}>Save League</Btn>
-        <Btn onClick={onClose} outline>Cancel</Btn>
-      </div>
-    </div>
-  );
-}
-
-/* ═══════════════════════════════════════════════════════════
-   FIELD REQUEST FORM  (coach submits)
-═══════════════════════════════════════════════════════════ */
-function FieldRequestForm({ fields, blocked, games, requests, teamId, onSave, onClose }) {
-  const [v, setV] = useState({ date:"", startTime:"5:00 PM", endTime:"6:00 PM", fieldId:"", fieldName:"", notes:"" });
-  const set = k => e => setV(p => ({...p, [k]:e.target.value}));
-
-  const handleFieldChange = e => {
-    const f = fields.find(x => x.id===e.target.value);
-    setV(p => ({...p, fieldId:e.target.value, fieldName:f?.name||""}));
-  };
-
-  const getStatus = (fieldId) => {
-    if (!v.date) return null;
-    const dayBlocks = blocked.filter(b => b.fieldId===fieldId && b.date===v.date);
-    if (dayBlocks.some(b => b.type==="full" || !b.startTime)) return "blocked";
-    const overlapping = v.startTime
-      ? dayBlocks.filter(b => b.type==="window" && practiceOverlapsBlock(v.startTime, b))
-      : [];
-    if (overlapping.length) return "window";
-    const busy = [...games, ...requests.filter(r=>r.status!=="denied")]
-      .filter(x => x.fieldId===fieldId && x.date===v.date);
-    if (busy.length) return "busy";
-    return "open";
-  };
-
-  const selStatus = v.fieldId ? getStatus(v.fieldId) : null;
-  const valid = v.date && v.startTime && v.endTime && v.fieldId;
-
-  return (
-    <div style={{ display:"flex", flexDirection:"column", gap:16 }}>
-      <div style={{ padding:"10px 14px", background:"#EEF2FF", border:"1px solid #C7D2FE",
-        borderRadius:8, fontSize:13, color:"#4338CA" }}>
-        📬 Your request goes to the field scheduler for approval. You'll get an email once it's confirmed or if an alternative is suggested.
-      </div>
-
-      <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr 1fr", gap:10 }}>
-        <FInput label="Date" type="date" value={v.date} onChange={set("date")} />
-        <FInput label="Start Time" value={v.startTime} onChange={set("startTime")} placeholder="5:00 PM" />
-        <FInput label="End Time"   value={v.endTime}   onChange={set("endTime")}   placeholder="6:00 PM" />
-      </div>
-
-      <div>
-        <Label>PREFERRED FIELD</Label>
-        <select value={v.fieldId} onChange={handleFieldChange} style={{
-          width:"100%", padding:"10px 12px", border:`1px solid ${C.border}`,
-          borderRadius:8, fontSize:14, marginTop:8, outline:"none",
-          fontFamily:"DM Sans,sans-serif", background:C.white }}>
-          <option value="">— Select a field —</option>
-          {fields.map(f => {
-            const s = getStatus(f.id);
-            return (
-              <option key={f.id} value={f.id}>
-                {f.name} · {f.location}{s==="blocked"?" 🚫 BLOCKED":s==="window"?" ⚠️ Time block":s==="busy"?" ⚠️ Other bookings":""}
-              </option>
-            );
-          })}
-        </select>
-        {selStatus === "blocked" && (
-          <div style={{ marginTop:8, padding:"8px 12px", background:"#FEF2F2",
-            border:"1px solid #FCA5A5", borderRadius:8, fontSize:12, color:C.danger }}>
-            🚫 This field is fully blocked on that day. Please select a different field or date.
-          </div>
-        )}
-        {selStatus === "window" && (
-          <div style={{ marginTop:8, padding:"8px 12px", background:"#FEF2F2",
-            border:"1px solid #FCA5A5", borderRadius:8, fontSize:12, color:C.danger }}>
-            ⚠️ Your time overlaps a blocked window. The scheduler may suggest an alternative.
-          </div>
-        )}
-        {selStatus === "busy" && (
-          <div style={{ marginTop:8, padding:"8px 12px", background:"#FFFBEB",
-            border:"1px solid #FCD34D", borderRadius:8, fontSize:12, color:"#92400E" }}>
-            ⚠️ Other bookings exist on this field that day — the scheduler will verify availability.
-          </div>
-        )}
-        {selStatus === "open" && (
-          <div style={{ marginTop:8, padding:"8px 12px", background:"#F0FDF4",
-            border:"1px solid #86EFAC", borderRadius:8, fontSize:12, color:C.success }}>
-            ✅ Field looks open — your request will likely be approved quickly.
-          </div>
-        )}
-      </div>
-
-      <FInput label="Notes (optional)" value={v.notes} onChange={set("notes")}
-        placeholder="e.g. Need cones set up, U8 scrimmage format" />
-
-      <div style={{ display:"flex", gap:10, marginTop:4 }}>
-        <Btn onClick={() => valid && onSave(v)} full disabled={!valid}>Submit Request</Btn>
-        <Btn onClick={onClose} outline>Cancel</Btn>
-      </div>
-    </div>
-  );
-}
-
-/* ─── REQUEST STATUS CARD (coach view) ───────────────────── */
-function RequestStatusCard({ req: r, onCancel }) {
-  const d = new Date(r.date+"T12:00:00");
-  const statusColor = r.status==="approved" ? C.success : r.status==="denied" ? C.danger : C.warn;
-  const statusLabel = r.status==="approved" ? "✅ Approved" : r.status==="denied" ? "❌ Denied" : "🟡 Pending";
-  return (
-    <div style={{ background:C.white, borderRadius:12, padding:"16px 20px",
-      border:`1px solid ${C.border}`, borderLeft:`4px solid ${statusColor}`,
-      boxShadow:"0 1px 4px rgba(0,0,0,0.04)" }}>
-      <div style={{ display:"flex", justifyContent:"space-between", alignItems:"flex-start" }}>
-        <div>
-          <div style={{ fontWeight:700, fontSize:15, color:C.text }}>
-            📬 {r.fieldName}
-          </div>
-          <div style={{ fontSize:13, color:C.muted, marginTop:3 }}>
-            {d.toLocaleDateString("en-US",{weekday:"short",month:"short",day:"numeric"})} · {r.startTime}–{r.endTime}
-          </div>
-          {r.notes && <div style={{ fontSize:12, color:C.sub, marginTop:4, fontStyle:"italic" }}>"{r.notes}"</div>}
-        </div>
-        <span style={{ fontSize:12, padding:"4px 10px", borderRadius:12,
-          background:`${statusColor}18`, color:statusColor, fontWeight:700, flexShrink:0 }}>
-          {statusLabel}
-        </span>
-      </div>
-
-      {r.schedulerNote && (
-        <div style={{ marginTop:10, padding:"8px 12px", background:C.bg,
-          borderRadius:8, fontSize:13, color:C.sub }}>
-          💬 <strong>Scheduler note:</strong> {r.schedulerNote}
-        </div>
-      )}
-
-      {(r.altFieldName || r.altDate) && (
-        <div style={{ marginTop:8, padding:"10px 12px", background:"#EEF2FF",
-          border:"1px solid #C7D2FE", borderRadius:8, fontSize:13, color:"#4338CA" }}>
-          🔄 <strong>Alternative suggested:</strong>&nbsp;
-          {r.altFieldName || r.fieldName} · {r.altDate ? new Date(r.altDate+"T12:00:00").toLocaleDateString("en-US",{month:"short",day:"numeric"}) : r.date} · {r.altStartTime}–{r.altEndTime}
-        </div>
-      )}
-
-      {r.status === "pending" && onCancel && (
-        <div style={{ marginTop:10 }}>
-          <button onClick={onCancel} style={{ fontSize:12, color:C.danger, background:"none",
-            border:"none", cursor:"pointer", padding:0 }}>Cancel request</button>
-        </div>
-      )}
-    </div>
-  );
-}
-
-/* ═══════════════════════════════════════════════════════════
-   REQUESTS ADMIN  (admin read-only overview)
-═══════════════════════════════════════════════════════════ */
-function RequestsAdmin({ requests }) {
-  const [filter, setFilter] = useState("pending");
-  const filtered = requests.filter(r => filter==="all" || r.status===filter)
-    .sort((a,b) => b.id.localeCompare(a.id));
-
-  return (
-    <div>
-      <PageHeader title="Field Requests" subtitle={`${requests.filter(r=>r.status==="pending").length} pending approval`} />
-      <div style={{ display:"flex", gap:8, marginBottom:20 }}>
-        {[["pending","🟡 Pending"],["approved","✅ Approved"],["denied","❌ Denied"],["all","All"]].map(([v,l]) => (
-          <Chip key={v} active={filter===v} onClick={() => setFilter(v)}>{l}</Chip>
-        ))}
-      </div>
-      {filtered.length === 0
-        ? <EmptyState icon="📬" msg="No requests in this category." />
-        : (
-          <div style={{ display:"flex", flexDirection:"column", gap:10 }}>
-            {filtered.map(r => (
-              <div key={r.id} style={{ background:C.white, borderRadius:12, padding:"14px 18px",
-                border:`1px solid ${C.border}` }}>
-                <div style={{ display:"flex", justifyContent:"space-between", alignItems:"center" }}>
-                  <div>
-                    <div style={{ fontWeight:700, fontSize:14 }}>{r.teamName} → {r.fieldName}</div>
-                    <div style={{ fontSize:13, color:C.muted, marginTop:2 }}>
-                      {new Date(r.date+"T12:00:00").toLocaleDateString("en-US",{weekday:"short",month:"short",day:"numeric"})} · {r.startTime}–{r.endTime} · {r.coachName}
-                    </div>
-                  </div>
-                  <span style={{ fontSize:11, padding:"3px 10px", borderRadius:10, fontWeight:700,
-                    background: r.status==="approved"?"#DCFCE7":r.status==="denied"?"#FEE2E2":"#FEF9C3",
-                    color: r.status==="approved"?C.success:r.status==="denied"?C.danger:C.warn }}>
-                    {r.status.toUpperCase()}
-                  </span>
-                </div>
-                {r.schedulerNote && (
-                  <div style={{ marginTop:8, fontSize:12, color:C.sub }}>💬 {r.schedulerNote}</div>
-                )}
-              </div>
-            ))}
-          </div>
-        )
-      }
-    </div>
-  );
-}
-
-/* ═══════════════════════════════════════════════════════════
-   USERS MANAGER  (admin manages scheduler account)
-═══════════════════════════════════════════════════════════ */
-function UsersManager({ users, upUsers }) {
-  const [modal, setModal] = useState(null);
-  const nonAdmin = users.filter(u => u.role !== "admin");
-
-  const handleSave = async (u) => {
-    await upUsers(u.id
-      ? users.map(x => x.id===u.id ? u : x)
-      : [...users, { ...u, id:uid() }]);
-    setModal(null);
-  };
-  const handleDelete = async (id) => {
-    if (window.confirm("Remove this user?")) await upUsers(users.filter(u => u.id!==id));
-  };
-
-  return (
-    <div>
-      <PageHeader title="Users & Access"
-        subtitle="Manage scheduler and other staff logins"
-        action={<Btn onClick={() => setModal({})}>＋ Add User</Btn>} />
-
-      <div style={{ display:"grid", gridTemplateColumns:"repeat(auto-fill,minmax(280px,1fr))", gap:14 }}>
-        {nonAdmin.map(u => (
-          <div key={u.id} style={{ background:C.white, borderRadius:12, padding:"18px",
-            border:`1px solid ${C.border}` }}>
-            <div style={{ display:"flex", justifyContent:"space-between", alignItems:"flex-start" }}>
-              <div>
-                <div style={{ fontWeight:700, fontSize:15 }}>{u.name}</div>
-                <div style={{ fontSize:12, color:C.muted, marginTop:3 }}>
-                  {u.role === "scheduler" ? "🗓️ Field Scheduler" : u.role}
-                </div>
-                {u.email && <div style={{ fontSize:12, color:C.sub, marginTop:2 }}>✉️ {u.email}</div>}
-              </div>
-              <div style={{ display:"flex", gap:4 }}>
-                <IconBtn onClick={() => setModal(u)}>✏️</IconBtn>
-                <IconBtn onClick={() => handleDelete(u.id)}>🗑️</IconBtn>
-              </div>
-            </div>
-            <div style={{ marginTop:12, paddingTop:12, borderTop:`1px solid ${C.border}` }}>
-              <span style={{ fontSize:12, color:C.muted }}>
-                PIN:&nbsp;<code style={{ background:C.bg, padding:"2px 7px", borderRadius:5,
-                  fontFamily:"monospace", fontSize:13 }}>{u.pin}</code>
-              </span>
-            </div>
-          </div>
-        ))}
-        {nonAdmin.length === 0 && (
-          <EmptyState icon="🔑" msg="No staff users yet. Add a Field Scheduler to get started." />
-        )}
-      </div>
-
-      {modal !== null && (
-        <Modal title={modal.id ? "Edit User" : "Add Staff User"} onClose={() => setModal(null)}>
-          <UserForm initial={modal} onSave={handleSave} onClose={() => setModal(null)} />
-        </Modal>
-      )}
-    </div>
-  );
-}
-
-function UserForm({ initial, onSave, onClose }) {
-  const [v, setV] = useState({ name:"", role:"scheduler", email:"", pin:"", ...initial });
-  const set = k => e => setV(p => ({...p, [k]:e.target.value}));
-  const valid = v.name.trim() && v.pin.trim().length >= 4;
-  return (
-    <div style={{ display:"flex", flexDirection:"column", gap:14 }}>
-      <FInput label="Full Name" value={v.name} onChange={set("name")} placeholder="e.g. Jane Smith" />
-      <div>
-        <Label>ROLE</Label>
-        <div style={{ display:"flex", gap:8, marginTop:8 }}>
-          {[["scheduler","🗓️ Field Scheduler"],["staff","👤 Staff (read-only)"]].map(([val,lbl]) => (
-            <button key={val} onClick={() => setV(p=>({...p,role:val}))} style={{
-              flex:1, padding:"9px", border:`1px solid ${v.role===val?C.red:C.border}`,
-              background:v.role===val?C.red:C.white, color:v.role===val?C.white:C.sub,
-              borderRadius:8, fontSize:13, fontWeight:600, cursor:"pointer"
-            }}>{lbl}</button>
-          ))}
-        </div>
-      </div>
-      <FInput label="Email" value={v.email||""} onChange={set("email")} placeholder="e.g. scheduler@cardinalsoccer.com" type="email" />
-      <FInput label="PIN (4+ digits)" value={v.pin} onChange={set("pin")} placeholder="e.g. 9876" type="text" maxLength={8} />
-      <div style={{ display:"flex", gap:10, marginTop:4 }}>
-        <Btn onClick={() => valid && onSave(v)} full disabled={!valid}>Save User</Btn>
-        <Btn onClick={onClose} outline>Cancel</Btn>
-      </div>
-    </div>
-  );
-}
-
-/* ═══════════════════════════════════════════════════════════
-   STAFF DASHBOARD  (full access minus user management)
-═══════════════════════════════════════════════════════════ */
-function StaffDashboard(props) {
-  const { onLogout, teams, fields, games, practices, leagues, requests,
-          upTeams, upFields, upGames, upBlocked, upPractices, upLeagues,
-          upRequests, user } = props;
-  const [tab, setTab] = useState("teams");
-  const [activeLeagueId, setActiveLeagueId] = useState(leagues[0]?.id || "");
-
-  const effectiveId  = activeLeagueId || leagues[0]?.id || "";
-  const activeLeague = leagues.find(l => l.id === effectiveId) || leagues[0] || null;
-
-  const leagueTeams     = teams.filter(t => t.leagueId === effectiveId);
-  const leagueGames     = games.filter(g => g.leagueId === effectiveId);
-  const leaguePractices = practices.filter(p => p.leagueId === effectiveId);
-
-  const staffUpTeams     = async v => upTeams([...teams.filter(t => t.leagueId !== effectiveId), ...v]);
-  const staffUpGames     = async v => upGames([...games.filter(g => g.leagueId !== effectiveId), ...v]);
-  const staffUpPractices = async v => upPractices([...practices.filter(p => p.leagueId !== effectiveId), ...v]);
-
-  const staffProps = {
-    ...props,
-    teams:       leagueTeams,
-    games:       leagueGames,
-    practices:   leaguePractices,
-    upTeams:     staffUpTeams,
-    upGames:     staffUpGames,
-    upPractices: staffUpPractices,
-    activeLeagueId: effectiveId,
-    activeLeague,
-  };
-
-  const NAV = [
-    { id:"teams",     icon:"👥", label:"Teams" },
-    { id:"fields",    icon:"🏟️", label:"Fields" },
-    { id:"schedule",  icon:"📅", label:"Schedule" },
-    { id:"generator", icon:"⚡", label:"Generator" },
-    { id:"practices", icon:"🏃", label:"Practices" },
-    { id:"requests",  icon:"📬", label:"Field Requests" },
-    { id:"leagues",   icon:"🏆", label:"Leagues" },
-  ];
-
-  const pendingReqs = requests.filter(r => r.status === "pending");
-  const stats = [
-    { label:"Teams",   value:leagueTeams.length },
-    { label:"Fields",  value:fields.length },
-    { label:"Games",   value:leagueGames.length },
-    { label:"Pending", value:pendingReqs.length, highlight: pendingReqs.length > 0 },
-  ];
-
-  return (
-    <div style={{ display:"flex", height:"100vh", fontFamily:"DM Sans,sans-serif", background:C.bg }}>
-      <GFont />
-      <div style={{ width:220, background:C.navy, display:"flex", flexDirection:"column",
-        flexShrink:0, boxShadow:"4px 0 20px rgba(0,0,0,0.2)" }}>
-        <div style={{ padding:"18px 18px 14px", borderBottom:"1px solid rgba(255,255,255,0.07)" }}>
-          <div style={{ display:"flex", alignItems:"center", gap:10, marginBottom:12 }}>
-            <div style={{ width:38, height:38, borderRadius:"50%", background:"#4F46E5",
-              display:"flex", alignItems:"center", justifyContent:"center", fontSize:18,
-              flexShrink:0 }}>⭐</div>
-            <div>
-              <div style={{ fontFamily:"Oswald,sans-serif", color:C.white, fontWeight:600, fontSize:14 }}>
-                CARDINAL SC
-              </div>
-              <div style={{ color:"#A5B4FC", fontSize:11, fontWeight:600, letterSpacing:1 }}>
-                {user.name.toUpperCase()}
-              </div>
-            </div>
-          </div>
-          <select value={effectiveId}
-            onChange={e => { setActiveLeagueId(e.target.value); setTab("teams"); }}
-            style={{ width:"100%", padding:"8px 10px", background:"rgba(255,255,255,0.1)",
-              color:C.white, border:"1px solid rgba(255,255,255,0.2)", borderRadius:8,
-              fontSize:13, fontWeight:600, outline:"none", cursor:"pointer",
-              fontFamily:"DM Sans,sans-serif" }}>
-            {leagues.map(l => (
-              <option key={l.id} value={l.id} style={{ background:C.navy, color:C.white }}>
-                {l.sport==="futsal"?"🏟️":"⚽"} {l.name}
-              </option>
-            ))}
-          </select>
-        </div>
-
-        <nav style={{ flex:1, padding:"14px 10px" }}>
-          {NAV.map(n => (
-            <button key={n.id} onClick={() => setTab(n.id)} style={{
-              width:"100%", display:"flex", alignItems:"center", gap:10, padding:"10px 12px",
-              background: tab===n.id ? C.red : "transparent",
-              color: tab===n.id ? C.white : "rgba(255,255,255,0.55)",
-              border:"none", borderRadius:8, fontSize:14, fontWeight:500,
-              cursor:"pointer", marginBottom:3, textAlign:"left",
-              boxShadow: tab===n.id ? "0 2px 8px rgba(200,16,46,0.4)" : "none",
-              transition:"all 0.15s",
-            }}>
-              <span style={{ fontSize:16 }}>{n.icon}</span>
-              {n.label}
-              {n.id==="requests" && pendingReqs.length > 0 && (
-                <span style={{ marginLeft:"auto", background:C.gold, color:C.navy,
-                  borderRadius:10, fontSize:11, fontWeight:700, padding:"2px 7px" }}>
-                  {pendingReqs.length}
-                </span>
-              )}
-            </button>
-          ))}
-        </nav>
-
-        <div style={{ padding:"14px", borderTop:"1px solid rgba(255,255,255,0.07)",
-          borderBottom:"1px solid rgba(255,255,255,0.07)" }}>
-          {stats.map(s => (
-            <div key={s.label} style={{ display:"flex", justifyContent:"space-between",
-              padding:"4px 0", fontSize:12 }}>
-              <span style={{ color:"rgba(255,255,255,0.4)" }}>{s.label}</span>
-              <span style={{ color: s.highlight ? C.gold : C.white, fontWeight:600 }}>{s.value}</span>
-            </div>
-          ))}
-        </div>
-
-        <div style={{ padding:"12px 10px" }}>
-          <button onClick={onLogout} style={{ width:"100%", padding:"9px",
-            background:"rgba(255,255,255,0.06)", color:"rgba(255,255,255,0.5)",
-            border:"none", borderRadius:8, fontSize:13, cursor:"pointer" }}>
-            ← Sign Out
-          </button>
-        </div>
-      </div>
-
-      <div style={{ flex:1, overflow:"auto", padding:28 }}>
-        {tab==="teams"     && <TeamsManager    {...staffProps} />}
-        {tab==="fields"    && <FieldsManager   {...staffProps} />}
-        {tab==="schedule"  && <ScheduleViewer  {...staffProps} />}
-        {tab==="generator" && <ScheduleGenerator {...staffProps} onDone={() => setTab("schedule")} />}
-        {tab==="practices" && <PracticesAdmin  {...staffProps} />}
-        {tab==="requests"  && <RequestsAdmin   {...staffProps} />}
-        {tab==="leagues"   && <LeaguesManager  {...props} />}
-      </div>
-    </div>
-  );
-}
-/* ═══════════════════════════════════════════════════════════
-   SCHEDULER DASHBOARD
-═══════════════════════════════════════════════════════════ */
-function SchedulerDashboard({ user, fields, blocked, games, practices, requests,
-                               upBlocked, upPractices, upRequests, onLogout }) {
-  const [tab, setTab] = useState("requests");
-  const pending = requests.filter(r => r.status === "pending");
-
-  return (
-    <div style={{ display:"flex", height:"100vh", fontFamily:"DM Sans,sans-serif", background:C.bg }}>
-      <GFont />
-      <div style={{ width:220, background:C.navy, display:"flex", flexDirection:"column",
-        flexShrink:0, boxShadow:"4px 0 20px rgba(0,0,0,0.2)" }}>
-        <div style={{ padding:"22px 18px 18px", borderBottom:"1px solid rgba(255,255,255,0.07)" }}>
-          <div style={{ display:"flex", alignItems:"center", gap:10 }}>
-            <div style={{ width:38, height:38, borderRadius:"50%", background:C.gold,
-              display:"flex", alignItems:"center", justifyContent:"center", fontSize:18 }}>🗓️</div>
-            <div>
-              <div style={{ fontFamily:"Oswald,sans-serif", color:C.white, fontWeight:600, fontSize:13 }}>
-                CARDINAL SC
-              </div>
-              <div style={{ color:C.gold, fontSize:11, fontWeight:600, letterSpacing:1 }}>
-                FIELD SCHEDULER
-              </div>
-            </div>
-          </div>
-        </div>
-        <nav style={{ flex:1, padding:"14px 10px" }}>
-          {[
-            { id:"requests", icon:"📬", label:"Requests", badge: pending.length },
-            { id:"calendar", icon:"🏟️", label:"Field Calendar" },
-          ].map(n => (
-            <button key={n.id} onClick={() => setTab(n.id)} style={{
-              width:"100%", display:"flex", alignItems:"center", gap:10, padding:"10px 12px",
-              background:tab===n.id?C.red:"transparent", color:tab===n.id?C.white:"rgba(255,255,255,0.55)",
-              border:"none", borderRadius:8, fontSize:14, fontWeight:500, cursor:"pointer",
-              marginBottom:3, textAlign:"left", transition:"all 0.15s",
-              boxShadow:tab===n.id?"0 2px 8px rgba(200,16,46,0.4)":"none"
-            }}>
-              <span style={{ fontSize:16 }}>{n.icon}</span>
-              {n.label}
-              {n.badge > 0 && (
-                <span style={{ marginLeft:"auto", background:C.gold, color:C.navy,
-                  borderRadius:10, fontSize:11, fontWeight:700, padding:"2px 8px" }}>
-                  {n.badge}
-                </span>
-              )}
-            </button>
-          ))}
-        </nav>
-        <div style={{ padding:"12px 10px", borderTop:"1px solid rgba(255,255,255,0.07)" }}>
-          <button onClick={onLogout} style={{ width:"100%", padding:"9px",
-            background:"rgba(255,255,255,0.06)", color:"rgba(255,255,255,0.5)",
-            border:"none", borderRadius:8, fontSize:13, cursor:"pointer" }}>← Sign Out</button>
-        </div>
-      </div>
-
-      <div style={{ flex:1, overflow:"auto", padding:28 }}>
-        {tab==="requests" && (
-          <SchedulerRequests
-            requests={requests} fields={fields} games={games} practices={practices}
-            upRequests={upRequests} upPractices={upPractices} />
-        )}
-        {tab==="calendar" && (
-          <FieldCalendarView fields={fields} blocked={blocked} games={games} practices={practices}
-            upBlocked={upBlocked} isScheduler />
-        )}
-      </div>
-    </div>
-  );
-}
-
-/* ─── SCHEDULER REQUESTS PANEL ───────────────────────────── */
-function SchedulerRequests({ requests, fields, games, practices, upRequests, upPractices }) {
-  const [filter,  setFilter]  = useState("pending");
-  const [modal,   setModal]   = useState(null);
-
-  const filtered = requests
-    .filter(r => filter==="all" || r.status===filter)
-    .sort((a,b) => b.id.localeCompare(a.id));
-
-  const handleDecision = async ({ req, decision, note, altFieldId, altFieldName, altDate, altStart, altEnd }) => {
-    const updated = requests.map(r => r.id!==req.id ? r : {
-      ...r,
-      status:        decision,
-      schedulerNote: note||"",
-      altFieldId:    altFieldId||"",
-      altFieldName:  altFieldName||"",
-      altDate:       altDate||"",
-      altStartTime:  altStart||"",
-      altEndTime:    altEnd||"",
-    });
-    await upRequests(updated);
-
-    // If approved: create a practice entry
-    if (decision === "approved") {
-      const practice = {
-        id:        uid(),
-        teamId:    req.teamId,    teamName:  req.teamName,
-        coachName: req.coachName, fieldId:   req.fieldId,
-        fieldName: req.fieldName, date:      req.date,
-        time:      req.startTime, ageGroup:  req.ageGroup,
-        notes:     req.notes||"", leagueId:  req.leagueId||"",
-      };
-      await upPractices([...practices, practice]);
-    }
-
-    // Email coach
-    if (req.coachEmail) {
-      const isAlt = decision==="denied" && (altFieldId||altDate);
-      await sendEmail({
-        to: req.coachEmail,
-        subject: decision==="approved"
-          ? `✅ Practice Confirmed — ${req.fieldName}`
-          : isAlt
-            ? `🔄 Practice Alternative Suggested — ${req.teamName}`
-            : `❌ Practice Request Denied — ${req.fieldName}`,
-        html: decision==="approved" ? `
-          <h2>Your practice has been confirmed! ✅</h2>
-          <p><strong>Field:</strong> ${req.fieldName}</p>
-          <p><strong>Date:</strong> ${new Date(req.date+"T12:00:00").toLocaleDateString("en-US",{weekday:"long",month:"long",day:"numeric"})}</p>
-          <p><strong>Time:</strong> ${req.startTime} – ${req.endTime}</p>
-          ${note ? `<p><strong>Note from scheduler:</strong> ${note}</p>` : ""}
-        ` : isAlt ? `
-          <h2>An alternative time has been suggested 🔄</h2>
-          <p>Your original request for <strong>${req.fieldName}</strong> on ${req.date} at ${req.startTime} was not available.</p>
-          <p><strong>Suggested alternative:</strong> ${altFieldName||req.fieldName} · ${altDate||req.date} · ${altStart}–${altEnd}</p>
-          ${note ? `<p><strong>Note:</strong> ${note}</p>` : ""}
-          <p>Please log in to accept or submit a new request.</p>
-        ` : `
-          <h2>Practice request denied ❌</h2>
-          <p>Your request for <strong>${req.fieldName}</strong> on ${req.date} at ${req.startTime} was not approved.</p>
-          ${note ? `<p><strong>Reason:</strong> ${note}</p>` : ""}
-          <p><a href="${window.location.origin}">Submit a new request →</a></p>
-        `,
-      });
-    }
-    setModal(null);
-  };
-
-  const counts = { pending: requests.filter(r=>r.status==="pending").length,
-                   approved: requests.filter(r=>r.status==="approved").length,
-                   denied: requests.filter(r=>r.status==="denied").length };
-
-  return (
-    <div>
-      <PageHeader title="Field Requests"
-        subtitle={`${counts.pending} pending · ${counts.approved} approved · ${counts.denied} denied`} />
-      <div style={{ display:"flex", gap:8, marginBottom:20 }}>
-        {[["pending","🟡 Pending"],["approved","✅ Approved"],["denied","❌ Denied"],["all","All"]].map(([v,l]) => (
-          <Chip key={v} active={filter===v} onClick={() => setFilter(v)}>{l}</Chip>
-        ))}
-      </div>
-
-      {filtered.length === 0
-        ? <EmptyState icon="📬" msg={filter==="pending" ? "No pending requests — you're all caught up! 🎉" : "No requests in this category."} />
-        : (
-          <div style={{ display:"flex", flexDirection:"column", gap:12 }}>
-            {filtered.map(r => {
-              const d = new Date(r.date+"T12:00:00");
-              const isPending = r.status === "pending";
-              return (
-                <div key={r.id} style={{ background:C.white, borderRadius:12, padding:"18px 20px",
-                  border:`1px solid ${C.border}`,
-                  borderLeft:`4px solid ${isPending?C.warn:r.status==="approved"?C.success:C.danger}` }}>
-                  <div style={{ display:"flex", justifyContent:"space-between", alignItems:"flex-start", gap:16 }}>
-                    <div style={{ flex:1 }}>
-                      <div style={{ display:"flex", gap:10, alignItems:"center", flexWrap:"wrap" }}>
-                        <span style={{ fontWeight:700, fontSize:15 }}>{r.teamName}</span>
-                        <span style={{ fontSize:11, background:C.red, color:"#fff",
-                          padding:"2px 7px", borderRadius:8 }}>{r.ageGroup}</span>
-                        <span style={{ fontSize:12, color:C.muted }}>via {r.coachName}</span>
-                      </div>
-                      <div style={{ fontSize:13, color:C.sub, marginTop:6 }}>
-                        📍 {r.fieldName} · {d.toLocaleDateString("en-US",{weekday:"short",month:"short",day:"numeric"})} · {r.startTime}–{r.endTime}
-                      </div>
-                      {r.notes && <div style={{ fontSize:12, color:C.muted, marginTop:4, fontStyle:"italic" }}>"{r.notes}"</div>}
-                      {r.schedulerNote && (
-                        <div style={{ fontSize:12, color:C.sub, marginTop:6 }}>💬 {r.schedulerNote}</div>
-                      )}
-                    </div>
-                    <div style={{ display:"flex", flexDirection:"column", gap:6, flexShrink:0 }}>
-                      {isPending && (
-                        <Btn onClick={() => setModal(r)}>Review →</Btn>
-                      )}
-                      {!isPending && (
-                        <span style={{ fontSize:11, padding:"4px 10px", borderRadius:10, fontWeight:700,
-                          background:r.status==="approved"?"#DCFCE7":"#FEE2E2",
-                          color:r.status==="approved"?C.success:C.danger }}>
-                          {r.status.toUpperCase()}
-                        </span>
-                      )}
-                    </div>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        )
-      }
-
-      {modal && (
-        <Modal title="Review Practice Request" onClose={() => setModal(null)}>
-          <ReviewModal req={modal} fields={fields} onDecide={handleDecision} onClose={() => setModal(null)} />
-        </Modal>
-      )}
-    </div>
-  );
-}
-
-function ReviewModal({ req, fields, onDecide, onClose }) {
-  const [decision, setDecision] = useState("approved");
-  const [note,     setNote]     = useState("");
-  const [altField, setAltField] = useState("");
-  const [altDate,  setAltDate]  = useState("");
-  const [altStart, setAltStart] = useState("");
-  const [altEnd,   setAltEnd]   = useState("");
-
-  const altFieldObj = fields.find(f => f.id === altField);
-
-  return (
-    <div style={{ display:"flex", flexDirection:"column", gap:16 }}>
-      {/* Request summary */}
-      <div style={{ padding:"12px 14px", background:C.bg, borderRadius:10 }}>
-        <div style={{ fontWeight:700, fontSize:14, marginBottom:6 }}>{req.teamName} · {req.ageGroup}</div>
-        <div style={{ fontSize:13, color:C.sub }}>📍 {req.fieldName}</div>
-        <div style={{ fontSize:13, color:C.sub }}>
-          {new Date(req.date+"T12:00:00").toLocaleDateString("en-US",{weekday:"long",month:"long",day:"numeric"})}
-          &nbsp;· {req.startTime}–{req.endTime}
-        </div>
-        {req.notes && <div style={{ fontSize:12, color:C.muted, marginTop:4, fontStyle:"italic" }}>"{req.notes}"</div>}
-      </div>
-
-      {/* Decision */}
-      <div>
-        <Label>DECISION</Label>
-        <div style={{ display:"flex", gap:8, marginTop:8 }}>
-          {[["approved","✅ Approve"],["denied","❌ Deny"]].map(([v,l]) => (
-            <button key={v} onClick={() => setDecision(v)} style={{
-              flex:1, padding:"10px", border:`1px solid ${decision===v?(v==="approved"?C.success:C.danger):C.border}`,
-              background:decision===v?(v==="approved"?"#DCFCE7":"#FEE2E2"):C.white,
-              color:decision===v?(v==="approved"?C.success:C.danger):C.sub,
-              borderRadius:8, fontSize:14, fontWeight:700, cursor:"pointer"
-            }}>{l}</button>
-          ))}
-        </div>
-      </div>
-
-      <FInput label="Note to Coach (optional)" value={note}
-        onChange={e => setNote(e.target.value)}
-        placeholder={decision==="denied" ? "e.g. Field reserved for travel team that day" : "e.g. See you there! Cones will be set up."} />
-
-      {/* Alternative suggestion (only when denying) */}
-      {decision === "denied" && (
-        <div style={{ padding:"12px 14px", background:"#EEF2FF", border:"1px solid #C7D2FE",
-          borderRadius:10 }}>
-          <div style={{ fontSize:12, fontWeight:700, color:"#4338CA", marginBottom:10 }}>
-            🔄 SUGGEST AN ALTERNATIVE (OPTIONAL)
-          </div>
-          <div style={{ display:"flex", flexDirection:"column", gap:10 }}>
-            <div>
-              <Label>ALTERNATIVE FIELD</Label>
-              <select value={altField} onChange={e => setAltField(e.target.value)} style={{
-                width:"100%", padding:"8px 10px", border:`1px solid ${C.border}`,
-                borderRadius:8, fontSize:13, marginTop:6, outline:"none",
-                fontFamily:"DM Sans,sans-serif", background:C.white }}>
-                <option value="">— Same field, different time —</option>
-                {fields.filter(f=>f.id!==req.fieldId).map(f => (
-                  <option key={f.id} value={f.id}>{f.name} · {f.location}</option>
-                ))}
-              </select>
-            </div>
-            <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr 1fr", gap:8 }}>
-              <FInput label="Alt Date" type="date" value={altDate} onChange={e=>setAltDate(e.target.value)} />
-              <FInput label="Start" value={altStart} onChange={e=>setAltStart(e.target.value)} placeholder={req.startTime} />
-              <FInput label="End"   value={altEnd}   onChange={e=>setAltEnd(e.target.value)}   placeholder={req.endTime} />
-            </div>
-          </div>
-        </div>
-      )}
-
-      <div style={{ display:"flex", gap:10, marginTop:4 }}>
-        <Btn onClick={() => onDecide({
-          req, decision, note,
-          altFieldId:   altField,
-          altFieldName: altFieldObj?.name||"",
-          altDate, altStart, altEnd
-        })} full>Send Decision</Btn>
         <Btn onClick={onClose} outline>Cancel</Btn>
       </div>
     </div>
