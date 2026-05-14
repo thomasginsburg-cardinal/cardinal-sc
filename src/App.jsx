@@ -122,7 +122,7 @@ async function syncTable(table, newArr, oldArr, mapper) {
 /* ─── CONSTANTS ───────────────────────────────────────────── */
 const AGE_GROUPS = ["U6", "U8", "U10"];
 const SPORT_FORMATS = {
-  outdoor: { U4:"3v3", U6:"4v4", U8:"4v4", U10:"7v7", U12:"9v9", U14:"11v11", U16:"11v11", U18:"11v11" },
+  ooutdoor: { U4:"3v3", U6:"4v4", U8:"7v7", U10:"7v7", U12:"9v9", U14:"11v11", U16:"11v11", U18:"11v11" },
   futsal:  { U4:"3v3", U6:"3v3", U8:"4v4", U10:"5v5", U12:"5v5", U14:"5v5",  U16:"5v5",  U18:"5v5"  },
 };
 const getFormatMap = lg => SPORT_FORMATS[lg?.sport] || SPORT_FORMATS.outdoor;
@@ -1226,7 +1226,7 @@ function ScheduleGenerator({ teams, fields, games, upGames, onDone, activeLeague
               ))}
             </div>
             <div style={{ fontSize:11, color:C.muted, marginTop:6 }}>
-              Each team plays {gamesPerTeam} games · {totalGames} games total across all teams
+              Each team plays {gamesPerTeam} games · {totalGames} games on the schedule
             </div>
           </div>
 
