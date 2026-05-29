@@ -2748,8 +2748,13 @@ function RequestsAdmin({ requests }) {
    USERS MANAGER  (admin manages scheduler account)
 ═══════════════════════════════════════════════════════════ */
 function UsersManager({ users, upUsers }) {
-  const [modal, setModal] = useState(null);
+  const [modal,         setModal]         = useState(null);  // edit/add form
+  const [deleteTarget,  setDeleteTarget]  = useState(null);  // user pending removal
+  const [deleting,      setDeleting]      = useState(false);
+
   const nonAdmin = users.filter(u => u.role !== "admin");
+
+  const ROLE_LABEL = { scheduler:"Field Scheduler", staff:"Staff", fieldmanager:"Field Manager" };
 
   const handleSave = async (u) => {
     await upUsers(u.id
@@ -2757,8 +2762,12 @@ function UsersManager({ users, upUsers }) {
       : [...users, { ...u, id:uid() }]);
     setModal(null);
   };
-  const handleDelete = async (id) => {
-    if (window.confirm("Remove this user?")) await upUsers(users.filter(u => u.id!==id));
+
+  const confirmDelete = async () => {
+    setDeleting(true);
+    await upUsers(users.filter(u => u.id !== deleteTarget.id));
+    setDeleting(false);
+    setDeleteTarget(null);
   };
 
   return (
@@ -2775,13 +2784,13 @@ function UsersManager({ users, upUsers }) {
               <div>
                 <div style={{ fontWeight:700, fontSize:15 }}>{u.name}</div>
                 <div style={{ fontSize:12, color:C.muted, marginTop:3 }}>
-                  {u.role === "scheduler" ? "Field Scheduler" : u.role}
+                  {ROLE_LABEL[u.role] || u.role}
                 </div>
                 {u.email && <div style={{ fontSize:12, color:C.sub, marginTop:2 }}>{u.email}</div>}
               </div>
               <div style={{ display:"flex", gap:4 }}>
-                <IconBtn onClick={() => setModal(u)} icon="ti-pencil" />
-                <IconBtn onClick={() => handleDelete(u.id)} icon="ti-trash" danger />
+                <IconBtn onClick={() => setModal(u)} title="Edit" icon="ti-pencil" />
+                <IconBtn onClick={() => setDeleteTarget(u)} title="Remove" icon="ti-trash" danger />
               </div>
             </div>
             <div style={{ marginTop:12, paddingTop:12, borderTop:`1px solid ${C.border}` }}>
@@ -2797,9 +2806,42 @@ function UsersManager({ users, upUsers }) {
         )}
       </div>
 
+      {/* Edit / Add modal */}
       {modal !== null && (
         <Modal title={modal.id ? "Edit User" : "Add Staff User"} onClose={() => setModal(null)}>
           <UserForm initial={modal} onSave={handleSave} onClose={() => setModal(null)} />
+        </Modal>
+      )}
+
+      {/* Delete confirmation modal */}
+      {deleteTarget && (
+        <Modal title="Remove User" onClose={() => !deleting && setDeleteTarget(null)}>
+          <div style={{ display:"flex", flexDirection:"column", gap:18 }}>
+            <div style={{ padding:"14px 16px", background:C.bg, borderRadius:10,
+              border:`1px solid ${C.border}` }}>
+              <div style={{ fontWeight:700, fontSize:15, color:C.text }}>{deleteTarget.name}</div>
+              <div style={{ fontSize:13, color:C.muted, marginTop:3 }}>
+                {ROLE_LABEL[deleteTarget.role] || deleteTarget.role}
+                {deleteTarget.email && <span> · {deleteTarget.email}</span>}
+              </div>
+            </div>
+            <p style={{ fontSize:14, color:C.sub, lineHeight:1.6 }}>
+              This will permanently remove their login access. Any practice requests or
+              approved sessions they're associated with will remain untouched.
+            </p>
+            <div style={{ display:"flex", gap:10 }}>
+              <button
+                onClick={confirmDelete}
+                disabled={deleting}
+                style={{ flex:1, padding:"10px", background:C.danger, color:C.white,
+                  border:"none", borderRadius:8, fontSize:14, fontWeight:700,
+                  cursor:deleting ? "not-allowed" : "pointer", opacity:deleting ? 0.6 : 1,
+                  fontFamily:"DM Sans,sans-serif" }}>
+                {deleting ? "Removing…" : "Yes, remove user"}
+              </button>
+              <Btn onClick={() => setDeleteTarget(null)} outline disabled={deleting}>Cancel</Btn>
+            </div>
+          </div>
         </Modal>
       )}
     </div>
