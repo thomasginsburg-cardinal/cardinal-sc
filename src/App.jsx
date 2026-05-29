@@ -343,7 +343,7 @@ export default function App() {
     <div style={{ display:"flex", alignItems:"center", justifyContent:"center",
       height:"100vh", background:C.navy, flexDirection:"column", gap:16, padding:32 }}>
       <GFont />
-      <i className="ti ti-alert-triangle" style={{ fontSize:48, color:C.warn, display:"block" }} aria-hidden="true" />
+      <div style={{ display:"flex", justifyContent:"center" }}><Icon name="alert-triangle" size={48} color={C.warn} /></div>
       <div style={{ color:C.white, fontFamily:"Oswald,sans-serif", fontSize:20, letterSpacing:1, textAlign:"center" }}>
         DATABASE CONNECTION ERROR
       </div>
@@ -543,7 +543,7 @@ function AdminDashboard(props) {
               cursor:"pointer", marginBottom:3, textAlign:"left",
               boxShadow: tab===n.id ? "0 2px 8px rgba(200,16,46,0.4)" : "none",
               transition:"all 0.15s",
-            }}><i className={`ti ${n.icon}`} style={{ fontSize:16 }} aria-hidden="true" />{n.label}</button>
+            }}><Icon name={n.icon.replace("ti-","")} size={16} />{n.label}</button>
           ))}
         </nav>
 
@@ -748,7 +748,7 @@ function ChangePinModal({ user, users, upUsers, onClose }) {
     <Modal title="Change Admin PIN" onClose={onClose}>
       {success ? (
         <div style={{ textAlign:"center", padding:"24px 0" }}>
-          <i className="ti ti-circle-check" style={{ fontSize:36, color:C.success, display:"block", marginBottom:12 }} aria-hidden="true" />
+          <div style={{ display:"flex", justifyContent:"center", marginBottom:12 }}><Icon name="circle-check" size={36} color={C.success} /></div>
           <div style={{ fontFamily:"Oswald,sans-serif", fontSize:18, color:C.success }}>PIN UPDATED!</div>
         </div>
       ) : (
@@ -1697,14 +1697,14 @@ function ScheduleGenerator({ teams, fields, games, upGames, onDone, activeLeague
           {saved ? (
             <div style={{ background:"#DCFCE7", border:`1px solid ${C.success}`, borderRadius:12,
               padding:40, textAlign:"center" }}>
-              <i className="ti ti-circle-check" style={{ fontSize:40, color:C.success, display:"block", marginBottom:12 }} aria-hidden="true" />
+              <div style={{ display:"flex", justifyContent:"center", marginBottom:12 }}><Icon name="circle-check" size={40} color={C.success} /></div>
               <div style={{ fontFamily:"Oswald,sans-serif", fontSize:22, color:C.success }}>SCHEDULE SAVED!</div>
               <div style={{ color:C.sub, marginTop:8 }}>Redirecting to Schedule view…</div>
             </div>
           ) : !preview ? (
             <div style={{ background:C.white, borderRadius:12, border:`2px dashed ${C.border}`,
               padding:60, textAlign:"center" }}>
-              <i className="ti ti-bolt" style={{ fontSize:44, color:C.muted, display:"block", marginBottom:16 }} aria-hidden="true" />
+              <div style={{ display:"flex", justifyContent:"center", marginBottom:16 }}><Icon name="bolt" size={44} color={C.muted} /></div>
               <div style={{ fontFamily:"Oswald,sans-serif", fontSize:22, color:C.navy, marginBottom:8 }}>
                 READY TO GENERATE
               </div>
@@ -1811,7 +1811,7 @@ function CoachDashboard({ user, teams, fields, games, blocked, practices, upPrac
               border:"none", borderRadius:8, fontSize:14, fontWeight:500, cursor:"pointer",
               marginBottom:3, textAlign:"left", transition:"all 0.15s",
               boxShadow:tab===n.id?"0 2px 8px rgba(200,16,46,0.4)":"none"
-            }}><i className={`ti ${n.icon}`} style={{ fontSize:16 }} aria-hidden="true" />{n.label}</button>
+            }}><Icon name={n.icon.replace("ti-","")} size={16} />{n.label}</button>
           ))}
         </nav>
         <div style={{ padding:"14px", borderTop:"1px solid rgba(255,255,255,0.07)",
@@ -2231,7 +2231,7 @@ function PracticesCoach({ user, team, practices, allPractices, fields, blocked, 
       {!pending.length && !upcoming.length && !past.length && (
         <div style={{ textAlign:"center", padding:"60px 20px", background:C.white,
           borderRadius:12, border:`2px dashed ${C.border}` }}>
-          <i className="ti ti-clipboard-list" style={{ fontSize:44, color:C.muted, display:"block", marginBottom:14 }} aria-hidden="true" />
+          <div style={{ display:"flex", justifyContent:"center", marginBottom:14 }}><Icon name="clipboard-list" size={44} color={C.muted} /></div>
           <div style={{ fontFamily:"Oswald,sans-serif", fontSize:20, color:C.navy, marginBottom:8 }}>
             NO PRACTICES YET
           </div>
@@ -3032,7 +3032,7 @@ function SchedulerDashboard({ user, fields, blocked, games, practices, requests,
         <div style={{ padding:"22px 18px 18px", borderBottom:"1px solid rgba(255,255,255,0.07)" }}>
           <div style={{ display:"flex", alignItems:"center", gap:10 }}>
             <div style={{ width:38, height:38, borderRadius:"50%", background:C.gold,
-              display:"flex", alignItems:"center", justifyContent:"center" }}><i className="ti ti-calendar-event" style={{ fontSize:18, color:"#fff" }} /></div>
+              display:"flex", alignItems:"center", justifyContent:"center" }}><Icon name="calendar-event" size={18} color={"#fff"} /></div>
             <div>
               <div style={{ fontFamily:"Oswald,sans-serif", color:C.white, fontWeight:600, fontSize:13 }}>
                 CARDINAL SC
@@ -3313,8 +3313,39 @@ function ReviewModal({ req, fields, onDecide, onClose }) {
 /* ═══════════════════════════════════════════════════════════
    SHARED PRIMITIVES
 ═══════════════════════════════════════════════════════════ */
+
+/* ─── INLINE SVG ICONS ───────────────────────────────────────────────────── */
+const ICONS = {
+  "users":          <><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></>,
+  "map-pin":        <><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></>,
+  "calendar":       <><rect x="3" y="4" width="18" height="18" rx="2" ry="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></>,
+  "bolt":           <><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></>,
+  "clipboard-list": <><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><rect x="8" y="2" width="8" height="4" rx="1" ry="1"/><line x1="9" y1="12" x2="9" y2="12.01"/><line x1="13" y1="12" x2="15" y2="12"/><line x1="9" y1="16" x2="9" y2="16.01"/><line x1="13" y1="16" x2="15" y2="16"/></>,
+  "inbox":          <><polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11L2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></>,
+  "trophy":         <><path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6"/><path d="M18 9h1.5a2.5 2.5 0 0 0 0-5H18"/><path d="M4 22h16"/><path d="M10 14.66V17c0 .55-.47.98-.97 1.21C7.85 18.75 7 20.24 7 22"/><path d="M14 14.66V17c0 .55.47.98.97 1.21C16.15 18.75 17 20.24 17 22"/><path d="M18 2H6v7a6 6 0 0 0 12 0V2z"/></>,
+  "key":            <><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></>,
+  "pencil":         <><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></>,
+  "trash":          <><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></>,
+  "circle-check":   <><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></>,
+  "alert-triangle": <><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></>,
+  "calendar-event": <><rect x="3" y="4" width="18" height="18" rx="2" ry="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/><rect x="8" y="14" width="2" height="3" rx="0.5"/></>,
+  "check":          <><polyline points="20 6 9 17 4 12"/></>,
+};
+function Icon({ name, size=16, color="currentColor" }) {
+  const paths = ICONS[name] || ICONS["check"];
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none"
+      stroke={color} strokeWidth={size <= 16 ? 2.5 : 2}
+      strokeLinecap="round" strokeLinejoin="round"
+      aria-hidden="true"
+      style={{ display:"inline-block", verticalAlign:"middle", flexShrink:0 }}>
+      {paths}
+    </svg>
+  );
+}
+
 function GFont() {
-  return <style>{`@import url('https://fonts.googleapis.com/css2?family=Oswald:wght@400;500;600;700&family=DM+Sans:ital,wght@0,400;0,500;0,600;1,400&display=swap'); @import url('https://cdn.jsdelivr.net/npm/@tabler/icons-webfont@3.0.0/tabler-icons.min.css'); *{box-sizing:border-box;} button{font-family:'DM Sans',sans-serif;} input,select{font-family:'DM Sans',sans-serif;}`}</style>;
+  return <style>{`@import url('https://fonts.googleapis.com/css2?family=Oswald:wght@400;500;600;700&family=DM+Sans:ital,wght@0,400;0,500;0,600;1,400&display=swap'); *{box-sizing:border-box;} button{font-family:'DM Sans',sans-serif;} input,select{font-family:'DM Sans',sans-serif;}`}</style>;
 }
 
 /* Full weekday + month — how a volunteer actually says it */
@@ -3390,14 +3421,15 @@ function Btn({ children, onClick, full, outline, disabled }) {
 }
 
 function IconBtn({ onClick, icon, danger, title }) {
+  const name = icon.replace("ti-", "");
+  const color = danger ? C.danger : C.muted;
   return (
     <button onClick={onClick} title={title} aria-label={title} style={{
       padding:"5px 7px", background:"none", border:"none", cursor:"pointer",
       borderRadius:6, transition:"background 0.1s", lineHeight:1,
-      color: danger ? C.danger : C.muted,
-      display:"inline-flex", alignItems:"center",
+      display:"inline-flex", alignItems:"center", color,
     }}>
-      <i className={`ti ${icon}`} style={{ fontSize:16 }} aria-hidden="true" />
+      <Icon name={name} size={16} color={color} />
     </button>
   );
 }
@@ -3412,10 +3444,13 @@ function Chip({ children, active, onClick, color }) {
 }
 
 function EmptyState({ icon, msg }) {
+  const name = icon.replace("ti-", "");
   return (
     <div style={{ textAlign:"center", padding:"64px 20px", background:C.white,
       borderRadius:12, border:`2px dashed ${C.border}` }}>
-      <i className={`ti ${icon}`} style={{ fontSize:44, color:C.muted, display:"block", marginBottom:14 }} aria-hidden="true" />
+      <div style={{ display:"flex", justifyContent:"center", marginBottom:14 }}>
+        <Icon name={name} size={44} color={C.muted} />
+      </div>
       <div style={{ fontSize:15, color:C.muted, maxWidth:320, margin:"0 auto" }}>{msg}</div>
     </div>
   );
