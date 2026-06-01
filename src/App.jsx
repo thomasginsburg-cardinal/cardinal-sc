@@ -788,7 +788,7 @@ function ChangePinModal({ user, users, upUsers, onClose }) {
 /* ═══════════════════════════════════════════════════════════
    FIELDS MANAGER
 ═══════════════════════════════════════════════════════════ */
-function FieldsManager({ fields, blocked, games, upFields, upBlocked, activeLeague }) {
+function FieldsManager({ fields, blocked, games, practices = [], upFields, upBlocked, activeLeague }) {
   const [modal,     setModal]    = useState(null);
   const [blockFor,  setBlockFor] = useState(null);
   const [blockV,    setBlockV]   = useState({ date:"", type:"full", startTime:"", endTime:"", reason:"" });
@@ -902,8 +902,6 @@ function FieldsManager({ fields, blocked, games, upFields, upBlocked, activeLeag
           const cap       = field.practiceCapacity ?? 2;
           const slot      = getSlotStatus(field);
           const isOpen    = expanded === field.id;
-          const allBlocks = blocked.filter(b => b.fieldId===field.id)
-            .sort((a,b) => a.date.localeCompare(b.date));
           // tint background lightly to match status
           const tint = `${slot.color}0D`;
 
@@ -952,31 +950,69 @@ function FieldsManager({ fields, blocked, games, upFields, upBlocked, activeLeag
                     </a>
                   )}
 
-                  {allBlocks.length > 0 && (
-                    <div style={{ marginBottom:10 }}>
-                      <div style={{ fontSize:10, fontWeight:700, color:C.muted, letterSpacing:0.5, marginBottom:5 }}>
-                        SCHEDULE ({allBlocks.length})
-                      </div>
-                      {allBlocks.slice(0,5).map(b => {
-                        const te = b.eventType==="game"?"Game":b.eventType==="practice"?"Practice":"Block";
-                        return (
-                          <div key={b.id} style={{ display:"flex", justifyContent:"space-between",
-                            alignItems:"flex-start", fontSize:12, color:C.text, padding:"3px 0",
-                            borderBottom:`1px solid ${C.border}` }}>
-                            <div>
-                              <div style={{ fontWeight:500 }}>{te} · {fmtBlock(b)}</div>
-                              {b.reason && <div style={{ fontSize:11, color:C.muted }}>{b.reason}</div>}
-                            </div>
-                            <button onClick={() => unblock(b.id)} style={{ color:C.danger, background:"none",
-                              border:"none", cursor:"pointer", fontSize:11, flexShrink:0, marginLeft:8 }}>✕</button>
+                  {(() => {
+                    // Everything happening on this field on the SELECTED date
+                    const dayBlocks = blocked
+                      .filter(b => b.fieldId===field.id && b.date===viewDate)
+                      .map(b => ({
+                        id:b.id, kind:"block",
+                        label: b.eventType==="game" ? "Game" : b.eventType==="practice" ? "Practice" : "Block",
+                        time: (b.startTime && b.endTime) ? `${b.startTime}–${b.endTime}` : "All day",
+                        detail: b.reason || "",
+                        removable: true,
+                      }));
+                    const dayGames = games
+                      .filter(g => g.fieldId===field.id && g.date===viewDate)
+                      .map(g => ({
+                        id:g.id, kind:"game", label:"Game",
+                        time: g.time || "",
+                        detail: `${g.homeTeamName} vs ${g.awayTeamName}`,
+                        removable: false,
+                      }));
+                    const dayPractices = practices
+                      .filter(p => p.fieldId===field.id && p.date===viewDate)
+                      .map(p => ({
+                        id:p.id, kind:"practice", label:"Practice",
+                        time: p.time || "",
+                        detail: p.teamName + (p.coachName ? ` · ${p.coachName}` : ""),
+                        removable: false,
+                      }));
+                    const dayItems = [...dayBlocks, ...dayGames, ...dayPractices]
+                      .sort((a,b) => (a.time||"").localeCompare(b.time||""));
+                    const colorFor = k => k==="game" ? C.warn : k==="practice" ? "#185FA5" : C.danger;
+
+                    return (
+                      <div style={{ marginBottom:10 }}>
+                        <div style={{ fontSize:10, fontWeight:700, color:C.muted, letterSpacing:0.5, marginBottom:5 }}>
+                          {fmtDate(viewDate, {weekday:"long", month:"long", day:"numeric"}).toUpperCase()}
+                        </div>
+                        {dayItems.length === 0 ? (
+                          <div style={{ fontSize:12, color:C.muted, padding:"6px 0", fontStyle:"italic" }}>
+                            Nothing scheduled — field is open all day.
                           </div>
-                        );
-                      })}
-                      {allBlocks.length > 5 && (
-                        <div style={{ fontSize:11, color:C.muted, padding:"3px 0" }}>+{allBlocks.length-5} more…</div>
-                      )}
-                    </div>
-                  )}
+                        ) : dayItems.map(it => (
+                          <div key={it.id} style={{ display:"flex", justifyContent:"space-between",
+                            alignItems:"flex-start", fontSize:12, color:C.text, padding:"4px 0",
+                            borderBottom:`1px solid ${C.border}` }}>
+                            <div style={{ display:"flex", gap:7, alignItems:"flex-start" }}>
+                              <span style={{ width:7, height:7, borderRadius:"50%", background:colorFor(it.kind),
+                                flexShrink:0, marginTop:5 }} />
+                              <div>
+                                <div style={{ fontWeight:500 }}>
+                                  {it.label}{it.time ? ` · ${it.time}` : ""}
+                                </div>
+                                {it.detail && <div style={{ fontSize:11, color:C.muted }}>{it.detail}</div>}
+                              </div>
+                            </div>
+                            {it.removable && (
+                              <button onClick={() => unblock(it.id)} style={{ color:C.danger, background:"none",
+                                border:"none", cursor:"pointer", fontSize:11, flexShrink:0, marginLeft:8 }}>✕</button>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    );
+                  })()}
 
                   <div style={{ display:"flex", gap:6 }}>
                     <button onClick={() => { setBlockFor(field.id); setBlockV({date:"",type:"full",startTime:"",endTime:"",reason:""}); }} style={{
