@@ -38,6 +38,10 @@ const mapTeam = {
   toRow:   t => ({ id:t.id, name:t.name, age_group:t.ageGroup, coach_name:t.coachName, coach_email:t.coachEmail??null, pin:t.pin, league_id:t.leagueId }),
   fromRow: r => ({ id:r.id, name:r.name, ageGroup:r.age_group, coachName:r.coach_name, coachEmail:r.coach_email??"", pin:r.pin, leagueId:r.league_id }),
 };
+const mapLining = {
+  toRow:   l => ({ id:l.id, field_id:l.fieldId, lined_at:l.linedAt, lined_by:l.linedBy??null }),
+  fromRow: r => ({ id:r.id, fieldId:r.field_id, linedAt:r.lined_at, linedBy:r.lined_by??null }),
+};
 const mapRequest = {
   toRow: r => ({
     id:r.id,               team_id:r.teamId,          team_name:r.teamName,
@@ -245,6 +249,7 @@ export default function App() {
   const [games,     setGames]     = useState([]);
   const [blocked,   setBlocked]   = useState([]);
   const [users,     setUsers]     = useState([]);
+  const [liningLogs, setLiningLogs] = useState([]);
   const [practices, setPractices] = useState([]);
   const [leagues,   setLeagues]   = useState([]);
   const [requests,  setRequests]  = useState([]);
@@ -268,6 +273,7 @@ export default function App() {
           { data: bData },
           { data: pData },
           { data: rData },
+          { data: liData },
         ] = await Promise.all([
           sb.from("leagues").select("*"),
           sb.from("users").select("*"),
@@ -277,6 +283,7 @@ export default function App() {
           sb.from("blocked").select("*"),
           sb.from("practices").select("*"),
           sb.from("field_requests").select("*"),
+          sb.from("field_lining").select("*"),
         ]);
 
         if (lErr) { setDbError(`Supabase error: ${lErr.message}`); setReady(true); return; }
@@ -289,6 +296,7 @@ export default function App() {
         let b = (bData  ?? []).map(mapBlocked.fromRow);
         let p = (pData  ?? []).map(mapPractice.fromRow);
         let r = (rData  ?? []).map(mapRequest.fromRow);
+        let li = (liData ?? []).map(mapLining.fromRow);
 
         /* ── First-run seed (empty DB) ── */
         if (!u.length) {
@@ -310,7 +318,7 @@ export default function App() {
         }
 
         setLeagues(l); setUsers(u); setTeams(t); setFields(f);
-        setGames(g);   setBlocked(b); setPractices(p); setRequests(r);
+        setGames(g);   setBlocked(b); setPractices(p); setRequests(r); setLiningLogs(li);
       } catch (e) {
         setDbError(`Failed to connect to Supabase: ${e.message}`);
       }
@@ -326,7 +334,8 @@ export default function App() {
   const upUsers     = async v => { await syncTable("users",         v, users,     mapUser);     setUsers(v);     };
   const upPractices = async v => { await syncTable("practices",     v, practices, mapPractice); setPractices(v); };
   const upLeagues   = async v => { await syncTable("leagues",       v, leagues,   mapLeague);   setLeagues(v);   };
-  const upRequests  = async v => { await syncTable("field_requests",v, requests,  mapRequest);  setRequests(v);  };
+  const upRequests   = async v => { await syncTable("field_requests",v, requests,  mapRequest);  setRequests(v);  };
+  const upLiningLogs = async v => { await syncTable("field_lining",   v, liningLogs, mapLining);   setLiningLogs(v);};
 
   if (!ready) return (
     <div style={{ display:"flex", alignItems:"center", justifyContent:"center",
@@ -356,13 +365,14 @@ export default function App() {
     </div>
   );
 
-  const common = { teams, fields, games, blocked, users, practices, leagues, requests,
-                   upTeams, upFields, upGames, upBlocked, upUsers, upPractices, upLeagues, upRequests };
+  const common = { teams, fields, games, blocked, users, practices, leagues, requests, liningLogs,
+                   upTeams, upFields, upGames, upBlocked, upUsers, upPractices, upLeagues, upRequests, upLiningLogs };
 
   if (!user) return <LoginScreen {...common} onLogin={setUser} />;
   if (user.role === "admin")     return <AdminDashboard     {...common} user={user} onLogout={() => setUser(null)} />;
   if (user.role === "scheduler") return <SchedulerDashboard {...common} user={user} onLogout={() => setUser(null)} />;
-  if (user.role === "staff") return <StaffDashboard {...common} user={user} onLogout={() => setUser(null)} />;
+  if (user.role === "staff")        return <StaffDashboard        {...common} user={user} onLogout={() => setUser(null)} />;
+  if (user.role === "fieldmanager") return <FieldManagerDashboard {...common} user={user} onLogout={() => setUser(null)} />;
   return <CoachDashboard {...common} user={user} onLogout={() => setUser(null)} />;
 }
 
@@ -379,7 +389,9 @@ function LoginScreen({ users, teams, onLogin }) {
     const scheduler = users.find(u => u.role === "scheduler" && u.pin === pin);
     if (scheduler) { onLogin(scheduler); return; }
     const staff = users.find(u => u.role === "staff" && u.pin === pin);
-if (staff) { onLogin(staff); return; }
+    if (staff) { onLogin(staff); return; }
+    const fieldmgr = users.find(u => u.role === "fieldmanager" && u.pin === pin);
+    if (fieldmgr) { onLogin(fieldmgr); return; }
     const team = teams.find(t => t.pin === pin);
     if (team) {
       onLogin({ id:"coach-"+team.id, name:team.coachName||"Coach", role:"coach",
@@ -781,6 +793,7 @@ function FieldsManager({ fields, blocked, games, upFields, upBlocked, activeLeag
   const [blockFor,  setBlockFor] = useState(null);
   const [blockV,    setBlockV]   = useState({ date:"", type:"full", startTime:"", endTime:"", reason:"" });
   const [viewDate,  setViewDate] = useState(new Date().toISOString().split("T")[0]);
+  const [expanded,  setExpanded] = useState(null);  // field id whose tile is expanded
   const [importing, setImporting] = useState(false);
   const importRef = React.useRef();
 
@@ -884,85 +897,104 @@ function FieldsManager({ fields, blocked, games, upFields, upBlocked, activeLeag
         </div>
       </div>
 
-      <div style={{ display:"grid", gridTemplateColumns:"repeat(auto-fill,minmax(290px,1fr))", gap:14 }}>
+      <div style={{ display:"grid", gridTemplateColumns:"repeat(auto-fill,minmax(220px,1fr))", gap:10 }}>
         {fields.map(field => {
           const cap       = field.practiceCapacity ?? 2;
           const slot      = getSlotStatus(field);
+          const isOpen    = expanded === field.id;
           const allBlocks = blocked.filter(b => b.fieldId===field.id)
             .sort((a,b) => a.date.localeCompare(b.date));
+          // tint background lightly to match status
+          const tint = `${slot.color}0D`;
 
           return (
-            <div key={field.id} style={{ background:C.white, borderRadius:12, border:`1px solid ${C.border}`,
-              overflow:"hidden", boxShadow:"0 1px 4px rgba(0,0,0,0.05)" }}>
-              <div style={{ padding:"14px 16px", borderBottom:`3px solid ${slot.color}` }}>
-                <div style={{ display:"flex", justifyContent:"space-between", alignItems:"flex-start" }}>
-                  <div>
-                    <div style={{ fontWeight:700, fontSize:14, color:C.text }}>{field.name}</div>
-                    <div style={{ fontSize:12, color:C.muted, marginTop:2 }}>{field.location}</div>
-                    {field.address && (
-                      <a href={`https://maps.google.com/?q=${encodeURIComponent(field.address)}`}
-                        target="_blank" rel="noreferrer"
-                        style={{ fontSize:11, color:"#4F46E5", marginTop:2, display:"block", textDecoration:"none" }}>
-                        {field.address}
-                      </a>
-                    )}
+            <div key={field.id} style={{ background:C.white, borderRadius:11,
+              border:`1px solid ${C.border}`, borderLeft:`3px solid ${slot.color}`,
+              overflow:"hidden", boxShadow: isOpen ? "0 4px 14px rgba(0,0,0,0.10)" : "0 1px 3px rgba(0,0,0,0.04)",
+              transition:"box-shadow 0.12s", alignSelf:"start" }}>
+
+              {/* Tile head — click to expand */}
+              <div onClick={() => setExpanded(isOpen ? null : field.id)}
+                style={{ padding:"11px 13px", cursor:"pointer", background: isOpen ? tint : C.white }}>
+                <div style={{ display:"flex", justifyContent:"space-between", alignItems:"flex-start", gap:8 }}>
+                  <div style={{ minWidth:0 }}>
+                    <div style={{ fontWeight:700, fontSize:13, color:C.text,
+                      whiteSpace:"nowrap", overflow:"hidden", textOverflow:"ellipsis" }}>{field.name}</div>
+                    <div style={{ fontSize:11, color:C.muted, marginTop:1 }}>{field.location}</div>
                   </div>
-                  <div style={{ display:"flex", gap:4 }}>
+                  <Icon name={isOpen ? "chevron-up" : "chevron-down"} size={15} color={C.muted} />
+                </div>
+                <span style={{ display:"inline-block", marginTop:8, fontSize:11, padding:"2px 9px",
+                  borderRadius:20, background:`${slot.color}1A`, color:slot.color, fontWeight:700 }}>
+                  {slot.label}
+                </span>
+              </div>
+
+              {/* Expanded detail */}
+              {isOpen && (
+                <div style={{ padding:"12px 13px", borderTop:`1px solid ${C.border}`, background:"#FAFBFC" }}>
+                  <div style={{ display:"flex", gap:5, flexWrap:"wrap", alignItems:"center", marginBottom:10 }}>
+                    {field.types.map(t => (
+                      <span key={t} style={{ fontSize:11, padding:"2px 7px", borderRadius:10,
+                        background:"#EEF2FF", color:"#4F46E5", fontWeight:600 }}>{t}</span>
+                    ))}
+                    <span style={{ fontSize:10, padding:"2px 6px", borderRadius:10,
+                      background:"#F3F4F6", color:C.sub, fontWeight:600 }}>
+                      {cap === 1 ? "1 practice slot" : `${cap} practice slots`}
+                    </span>
+                  </div>
+
+                  {field.address && (
+                    <a href={`https://maps.google.com/?q=${encodeURIComponent(field.address)}`}
+                      target="_blank" rel="noreferrer"
+                      style={{ fontSize:11, color:"#4F46E5", display:"block", marginBottom:10, textDecoration:"none" }}>
+                      {field.address}
+                    </a>
+                  )}
+
+                  {allBlocks.length > 0 && (
+                    <div style={{ marginBottom:10 }}>
+                      <div style={{ fontSize:10, fontWeight:700, color:C.muted, letterSpacing:0.5, marginBottom:5 }}>
+                        SCHEDULE ({allBlocks.length})
+                      </div>
+                      {allBlocks.slice(0,5).map(b => {
+                        const te = b.eventType==="game"?"Game":b.eventType==="practice"?"Practice":"Block";
+                        return (
+                          <div key={b.id} style={{ display:"flex", justifyContent:"space-between",
+                            alignItems:"flex-start", fontSize:12, color:C.text, padding:"3px 0",
+                            borderBottom:`1px solid ${C.border}` }}>
+                            <div>
+                              <div style={{ fontWeight:500 }}>{te} · {fmtBlock(b)}</div>
+                              {b.reason && <div style={{ fontSize:11, color:C.muted }}>{b.reason}</div>}
+                            </div>
+                            <button onClick={() => unblock(b.id)} style={{ color:C.danger, background:"none",
+                              border:"none", cursor:"pointer", fontSize:11, flexShrink:0, marginLeft:8 }}>✕</button>
+                          </div>
+                        );
+                      })}
+                      {allBlocks.length > 5 && (
+                        <div style={{ fontSize:11, color:C.muted, padding:"3px 0" }}>+{allBlocks.length-5} more…</div>
+                      )}
+                    </div>
+                  )}
+
+                  <div style={{ display:"flex", gap:6 }}>
+                    <button onClick={() => { setBlockFor(field.id); setBlockV({date:"",type:"full",startTime:"",endTime:"",reason:""}); }} style={{
+                      flex:1, padding:"7px", background:C.white, border:`1px dashed ${C.border}`,
+                      borderRadius:8, fontSize:12, color:C.muted, cursor:"pointer" }}>
+                      ＋ Block Time
+                    </button>
                     <IconBtn onClick={() => setModal(field)} title="Edit" icon="ti-pencil" />
                     <IconBtn onClick={() => handleDelete(field.id)} title="Delete" icon="ti-trash" danger />
                   </div>
                 </div>
-                <div style={{ marginTop:10, display:"flex", gap:6, flexWrap:"wrap", alignItems:"center" }}>
-                  {field.types.map(t => (
-                    <span key={t} style={{ fontSize:11, padding:"2px 7px", borderRadius:10,
-                      background:"#EEF2FF", color:"#4F46E5", fontWeight:600 }}>{t}</span>
-                  ))}
-                  <span style={{ fontSize:10, padding:"2px 6px", borderRadius:10,
-                    background:"#F3F4F6", color:C.sub, fontWeight:600 }}>
-                    {cap === 1 ? "1 practice slot" : `${cap} practice slots`}
-                  </span>
-                  <span style={{ marginLeft:"auto", fontSize:11, padding:"3px 9px", borderRadius:10,
-                    background:`${slot.color}18`, color:slot.color, fontWeight:700 }}>{slot.label}</span>
-                </div>
-              </div>
-
-              <div style={{ padding:"10px 16px" }}>
-                {allBlocks.length > 0 && (
-                  <div style={{ marginBottom:8 }}>
-                    <div style={{ fontSize:11, fontWeight:700, color:C.muted, letterSpacing:0.5, marginBottom:6 }}>
-                      SCHEDULE ({allBlocks.length})
-                    </div>
-                    {allBlocks.slice(0,4).map(b => {
-                      const tc = b.eventType==="game"?C.warn:b.eventType==="practice"?C.success:C.danger;
-                      const te = b.eventType==="game"?"Game":b.eventType==="practice"?"Practice":"Block";
-                      return (
-                        <div key={b.id} style={{ display:"flex", justifyContent:"space-between",
-                          alignItems:"flex-start", fontSize:12, color:C.text, padding:"3px 0",
-                          borderBottom:`1px solid ${C.border}` }}>
-                          <div>
-                            <div style={{ fontWeight:500 }}>{te} {fmtBlock(b)}</div>
-                            {b.reason && <div style={{ fontSize:11, color:C.muted }}>{b.reason}</div>}
-                          </div>
-                          <button onClick={() => unblock(b.id)} style={{ color:C.danger, background:"none",
-                            border:"none", cursor:"pointer", fontSize:11, flexShrink:0, marginLeft:8 }}>✕</button>
-                        </div>
-                      );
-                    })}
-                    {allBlocks.length > 4 && (
-                      <div style={{ fontSize:11, color:C.muted, padding:"3px 0" }}>+{allBlocks.length-4} more…</div>
-                    )}
-                  </div>
-                )}
-                <button onClick={() => { setBlockFor(field.id); setBlockV({date:"",type:"full",startTime:"",endTime:"",reason:""}); }} style={{
-                  width:"100%", padding:"7px", background:C.bg, border:`1px dashed ${C.border}`,
-                  borderRadius:8, fontSize:12, color:C.muted, cursor:"pointer" }}>
-                  ＋ Block Time
-                </button>
-              </div>
+              )}
             </div>
           );
         })}
       </div>
+
+      {fields.length === 0 && <EmptyState icon="ti-map-pin" msg="No fields configured yet. Add your first venue." />}
 
       {modal!==null && (
         <Modal title={modal.id ? "Edit Venue" : "Add Venue"} onClose={() => setModal(null)}>
@@ -1185,8 +1217,6 @@ function ScheduleViewer({ games, practices = [], blocked = [], fields = [], upGa
     a.download="schedule.csv";a.click();
   };
 
-  const sColor  = s => s==="scheduled"||s==="confirmed"?"#DCFCE7":s==="rescheduled"?"#FEF3C7":s==="cancelled"?"#FEE2E2":"#F3F4F6";
-  const sTColor = s => s==="scheduled"||s==="confirmed"?C.success:s==="rescheduled"?C.warn:s==="cancelled"?C.danger:C.muted;
   const ageGroups = [...new Set(allEvents.map(x=>x.ageGroup).filter(Boolean))].sort();
 
   // ── Day detail panel ─────────────────────────────────────
@@ -1438,68 +1468,76 @@ function ScheduleViewer({ games, practices = [], blocked = [], fields = [], upGa
 
           {ListItems.length === 0
             ? <EmptyState icon="ti-calendar" msg="No results match your filters." />
-            : (
-              <div style={{ background:C.white, borderRadius:12, border:`1px solid ${C.border}`, overflow:"hidden" }}>
-                <table style={{ width:"100%", borderCollapse:"collapse" }}>
-                  <thead>
-                    <tr style={{ background:C.navy }}>
-                      {["","Date","Time","Age","Team / Matchup","Field","Status",""].map(h => (
-                        <th key={h} style={{ padding:"11px 14px", textAlign:"left",
-                          fontSize:10, fontWeight:700, color:"rgba(255,255,255,0.55)", letterSpacing:0.8 }}>{h}</th>
-                      ))}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {ListItems.map((x, i) => {
-                      const isGame = x._type==="game";
-                      const isImp  = x._source==="imported";
-                      return (
-                        <tr key={x.id} style={{ borderBottom:`1px solid ${C.border}`,
-                          background: isImp?(i%2===0?"#FAFBFF":"#F5F3FF"):(i%2===0?C.white:"#FAFBFC") }}>
-                          <td style={{ padding:"10px 10px 10px 14px", width:28 }}>
-                            <span style={{ width:8,height:8,borderRadius:"50%",background:isGame?C.danger:"#185FA5",flexShrink:0,display:"inline-block" }} />
-                          </td>
-                          <td style={{ padding:"10px 14px", fontSize:13, fontWeight:600, color:C.text, whiteSpace:"nowrap" }}>
-                            {new Date(x.date+"T12:00:00").toLocaleDateString("en-US",{weekday:"long",month:"long",day:"numeric"})}
-                          </td>
-                          <td style={{ padding:"10px 14px", fontSize:13, color:C.sub, whiteSpace:"nowrap" }}>
-                            {x.time||"—"}{x.endTime?`–${x.endTime}`:""}
-                          </td>
-                          <td style={{ padding:"10px 14px" }}>
-                            {x.ageGroup && <span style={{ fontSize:11, padding:"2px 8px", borderRadius:10,
-                              background:isGame?C.red:"#10B98120", color:isGame?C.white:C.success,
-                              fontWeight:700 }}>{x.ageGroup}</span>}
-                          </td>
-                          <td style={{ padding:"10px 14px", fontSize:13, color:C.text, maxWidth:260 }}>
-                            {isImp
-                              ? <span style={{ color:C.sub }}>{x.reason}</span>
-                              : isGame
-                                ? <><span style={{ fontWeight:600 }}>{x.homeTeamName}</span>
-                                    <span style={{ color:C.muted }}> vs </span>
-                                    <span style={{ color:C.sub }}>vs {x.awayTeamName}</span></>
-                                : <><span style={{ fontWeight:600 }}>{x.teamName}</span>
-                                    {x.coachName&&<span style={{ color:C.muted, fontSize:12 }}> · {x.coachName}</span>}</>
-                            }
-                            {isImp&&<span style={{ marginLeft:8, fontSize:10, padding:"1px 6px", borderRadius:8,
-                              background:"#EDE9FE", color:"#6D28D9", fontWeight:600 }}>IMPORTED</span>}
-                          </td>
-                          <td style={{ padding:"10px 14px", fontSize:13, color:C.muted }}>{x.fieldName||"—"}</td>
-                          <td style={{ padding:"10px 14px" }}>
-                            <span style={{ fontSize:11, padding:"3px 9px", borderRadius:10,
-                              background:sColor(x.status), color:sTColor(x.status),
-                              fontWeight:700, textTransform:"capitalize" }}>{x.status}</span>
-                          </td>
-                          <td style={{ padding:"10px 14px" }}>
-                            <IconBtn onClick={() => isImp?delImported(x.id):isGame?delGame(x.id):delPractice(x.id)}
-                              title="Remove" icon="ti-trash" danger />
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            )
+            : (() => {
+                // Group events by date, preserving sort order
+                const groups = [];
+                let cur = null;
+                ListItems.forEach(x => {
+                  if (!cur || cur.date !== x.date) {
+                    cur = { date: x.date, items: [] };
+                    groups.push(cur);
+                  }
+                  cur.items.push(x);
+                });
+                return (
+                  <div style={{ background:C.white, borderRadius:12, border:`1px solid ${C.border}`, overflow:"hidden" }}>
+                    {groups.map(grp => (
+                      <div key={grp.date}>
+                        <div style={{ padding:"9px 18px", background:C.bg,
+                          borderBottom:`1px solid ${C.border}`, borderTop:`1px solid ${C.border}`,
+                          fontSize:11, fontWeight:700, color:C.muted, letterSpacing:0.8 }}>
+                          {fmtDate(grp.date).toUpperCase()} · {grp.items.length} EVENT{grp.items.length!==1?"S":""}
+                        </div>
+                        <table style={{ width:"100%", borderCollapse:"collapse" }}>
+                          <tbody>
+                            {grp.items.map((x, i) => {
+                              const isGame = x._type==="game";
+                              const isImp  = x._source==="imported";
+                              return (
+                                <tr key={x.id} className="sched-row" style={{ borderBottom:`1px solid ${C.border}`,
+                                  background: isImp?(i%2===0?"#FAFBFF":"#F5F3FF"):(i%2===0?C.white:"#FAFBFC") }}>
+                                  <td style={{ padding:"10px 10px 10px 18px", width:28 }}>
+                                    <span style={{ width:8,height:8,borderRadius:"50%",background:isGame?C.danger:"#185FA5",flexShrink:0,display:"inline-block" }} />
+                                  </td>
+                                  <td style={{ padding:"10px 14px", fontSize:13, fontWeight:600, color:C.text, whiteSpace:"nowrap", width:90 }}>
+                                    {x.time||"—"}{x.endTime?`–${x.endTime}`:""}
+                                  </td>
+                                  <td style={{ padding:"10px 14px", width:60 }}>
+                                    {x.ageGroup && <span style={{ fontSize:11, padding:"2px 8px", borderRadius:10,
+                                      background:isGame?C.red:"#10B98120", color:isGame?C.white:C.success,
+                                      fontWeight:700 }}>{x.ageGroup}</span>}
+                                  </td>
+                                  <td style={{ padding:"10px 14px", fontSize:13, color:C.text, maxWidth:280 }}>
+                                    {isImp
+                                      ? <span style={{ color:C.sub }}>{x.reason}</span>
+                                      : isGame
+                                        ? <><span style={{ fontWeight:600 }}>{x.homeTeamName}</span>
+                                            <span style={{ color:C.muted }}> vs </span>
+                                            <span style={{ color:C.sub }}>{x.awayTeamName}</span></>
+                                        : <><span style={{ fontWeight:600 }}>{x.teamName}</span>
+                                            <span style={{ color:C.muted, fontSize:12 }}> · practice</span>
+                                            {x.coachName&&<span style={{ color:C.muted, fontSize:12 }}> · {x.coachName}</span>}</>
+                                    }
+                                    {isImp&&<span style={{ marginLeft:8, fontSize:10, padding:"1px 6px", borderRadius:8,
+                                      background:"#EDE9FE", color:"#6D28D9", fontWeight:600 }}>IMPORTED</span>}
+                                  </td>
+                                  <td style={{ padding:"10px 14px", fontSize:13, color:C.muted }}>{x.fieldName||"—"}</td>
+                                  <td style={{ padding:"10px 14px", width:40, textAlign:"right" }}>
+                                    <span className="sched-del">
+                                      <IconBtn onClick={() => isImp?delImported(x.id):isGame?delGame(x.id):delPractice(x.id)}
+                                        title="Remove" icon="ti-trash" danger />
+                                    </span>
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+                    ))}
+                  </div>
+                );
+              })()
           }
         </div>
       )}
@@ -2754,7 +2792,7 @@ function UsersManager({ users, upUsers }) {
 
   const nonAdmin = users.filter(u => u.role !== "admin");
 
-  const ROLE_LABEL = { scheduler:"Field Scheduler", staff:"Staff", fieldmanager:"Field Manager" };
+  const ROLE_LABEL = { scheduler:"Field Scheduler", staff:"Staff", "fieldmanager":"Field Manager" };
 
   const handleSave = async (u) => {
     await upUsers(u.id
@@ -2858,7 +2896,7 @@ function UserForm({ initial, onSave, onClose }) {
       <div>
         <Label>ROLE</Label>
         <div style={{ display:"flex", gap:8, marginTop:8 }}>
-          {[["scheduler","Field Scheduler"],["staff","Staff"]].map(([val,lbl]) => (
+          {[["scheduler","Field Scheduler"],["staff","Staff"],["fieldmanager","Field Manager"]].map(([val,lbl]) => (
             <button key={val} onClick={() => setV(p=>({...p,role:val}))} style={{
               flex:1, padding:"9px", border:`1px solid ${v.role===val?C.red:C.border}`,
               background:v.role===val?C.red:C.white, color:v.role===val?C.white:C.sub,
@@ -2873,6 +2911,330 @@ function UserForm({ initial, onSave, onClose }) {
         <Btn onClick={() => valid && onSave(v)} full disabled={!valid}>Save User</Btn>
         <Btn onClick={onClose} outline>Cancel</Btn>
       </div>
+    </div>
+  );
+}
+
+
+/* ═══════════════════════════════════════════════════════════
+   FIELD MANAGER DASHBOARD
+   Role: logs field lining, views today's schedule + field calendar.
+   Cannot edit games, teams, users, or approve requests.
+═══════════════════════════════════════════════════════════ */
+function FieldManagerDashboard({ user, fields, blocked, games, practices, liningLogs,
+                                  upLiningLogs, onLogout }) {
+  const [tab, setTab] = useState("lining");
+
+  const today = new Date().toISOString().split("T")[0];
+
+  return (
+    <div style={{ display:"flex", height:"100vh", fontFamily:"DM Sans,sans-serif", background:C.bg }}>
+      <GFont />
+      {/* Sidebar */}
+      <div style={{ width:220, background:C.navy, display:"flex", flexDirection:"column",
+        flexShrink:0, boxShadow:"4px 0 20px rgba(0,0,0,0.2)" }}>
+        <div style={{ padding:"22px 18px 18px", borderBottom:"1px solid rgba(255,255,255,0.07)" }}>
+          <div style={{ display:"flex", alignItems:"center", gap:10 }}>
+            <div style={{ width:38, height:38, borderRadius:"50%", background:C.red,
+              display:"flex", alignItems:"center", justifyContent:"center" }}>
+              <Icon name="map-pin" size={18} color="#fff" />
+            </div>
+            <div>
+              <div style={{ fontFamily:"Oswald,sans-serif", color:C.white, fontWeight:600, fontSize:13 }}>
+                CARDINAL SC
+              </div>
+              <div style={{ color:C.gold, fontSize:11, fontWeight:600, letterSpacing:1 }}>
+                FIELD MANAGER
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <nav style={{ flex:1, padding:"14px 10px" }}>
+          {[
+            { id:"lining",   icon:"ti-layout-grid", label:"Field Lining" },
+            { id:"today",    icon:"ti-calendar",    label:"Today's Schedule" },
+            { id:"calendar", icon:"ti-map-pin",     label:"Field Calendar" },
+          ].map(n => (
+            <button key={n.id} onClick={() => setTab(n.id)} style={{
+              width:"100%", display:"flex", alignItems:"center", gap:10, padding:"10px 12px",
+              background:tab===n.id?C.red:"transparent", color:tab===n.id?C.white:"rgba(255,255,255,0.55)",
+              border:"none", borderRadius:8, fontSize:14, fontWeight:500, cursor:"pointer",
+              marginBottom:3, textAlign:"left", transition:"all 0.15s",
+              boxShadow:tab===n.id?"0 2px 8px rgba(200,16,46,0.4)":"none"
+            }}>
+              <Icon name={n.icon.replace("ti-","")} size={16} />
+              {n.label}
+            </button>
+          ))}
+        </nav>
+
+        <div style={{ padding:"14px 14px", borderTop:"1px solid rgba(255,255,255,0.07)",
+          borderBottom:"1px solid rgba(255,255,255,0.07)" }}>
+          <div style={{ fontSize:11, color:"rgba(255,255,255,0.3)", letterSpacing:0.6, marginBottom:6 }}>SIGNED IN AS</div>
+          <div style={{ color:C.white, fontWeight:600, fontSize:13 }}>{user.name}</div>
+        </div>
+
+        <div style={{ padding:"12px 10px" }}>
+          <button onClick={onLogout} style={{ width:"100%", padding:"9px",
+            background:"rgba(255,255,255,0.06)", color:"rgba(255,255,255,0.5)",
+            border:"none", borderRadius:8, fontSize:13, cursor:"pointer" }}>← Sign Out</button>
+        </div>
+      </div>
+
+      {/* Main content */}
+      <div style={{ flex:1, overflow:"auto", padding:28 }}>
+        {tab==="lining" && (
+          <LiningTracker
+            fields={fields} games={games} liningLogs={liningLogs}
+            upLiningLogs={upLiningLogs} user={user} today={today} />
+        )}
+        {tab==="today" && (
+          <TodaySchedule fields={fields} games={games} practices={practices} today={today} />
+        )}
+        {tab==="calendar" && (
+          <FieldCalendarView fields={fields} blocked={blocked} games={games} practices={practices} readOnly />
+        )}
+      </div>
+    </div>
+  );
+}
+
+/* ── Field Lining Tracker ──────────────────────────────── */
+function LiningTracker({ fields, games, liningLogs, upLiningLogs, user, today }) {
+  const [logging, setLogging] = useState(null); // fieldId being logged
+  const FRESH_DAYS  = 7;
+  const WARN_DAYS   = 14;
+
+  /* Last log entry per field */
+  const lastLined = (fieldId) => {
+    const logs = liningLogs
+      .filter(l => l.fieldId === fieldId)
+      .sort((a,b) => b.linedAt.localeCompare(a.linedAt));
+    return logs[0] ?? null;
+  };
+
+  /* Days since last lining (null if never) */
+  const daysSince = (fieldId) => {
+    const last = lastLined(fieldId);
+    if (!last) return null;
+    const ms = new Date(today) - new Date(last.linedAt);
+    return Math.floor(ms / 86400000);
+  };
+
+  /* Next game date on a given field */
+  const nextGame = (fieldId) => {
+    const upcoming = games
+      .filter(g => g.fieldId === fieldId && g.date >= today)
+      .sort((a,b) => a.date.localeCompare(b.date));
+    return upcoming[0] ?? null;
+  };
+
+  /* Status derived from days */
+  const getStatus = (days) => {
+    if (days === null) return { label:"Never lined", color:C.danger, pct:100 };
+    if (days <= FRESH_DAYS)  return { label:"Fresh",     color:C.success, pct: Math.round((days/WARN_DAYS)*100) };
+    if (days <= WARN_DAYS)   return { label:"Line soon",  color:"#D97706", pct: Math.round((days/WARN_DAYS)*100) };
+    return                          { label:"Overdue",    color:C.danger,  pct: 100 };
+  };
+
+  const logLining = async (fieldId) => {
+    setLogging(fieldId);
+    const entry = { id:uid(), fieldId, linedAt:today, linedBy:user.name };
+    await upLiningLogs([...liningLogs, entry]);
+    setLogging(null);
+  };
+
+  /* Sort: overdue first, then line-soon, then fresh */
+  const sortedFields = [...fields].sort((a,b) => {
+    const da = daysSince(a.id) ?? 999;
+    const db = daysSince(b.id) ?? 999;
+    return db - da;
+  });
+
+  return (
+    <div>
+      <PageHeader
+        title="Field Lining"
+        subtitle={`${fields.length} fields · log lining to track freshness`}
+      />
+
+      {fields.length === 0 && (
+        <EmptyState icon="map-pin" msg="No fields configured yet. Ask an admin to add fields." />
+      )}
+
+      <div style={{ display:"grid", gridTemplateColumns:"repeat(auto-fill,minmax(320px,1fr))", gap:16 }}>
+        {sortedFields.map(field => {
+          const days   = daysSince(field.id);
+          const status = getStatus(days);
+          const last   = lastLined(field.id);
+          const next   = nextGame(field.id);
+          const isLogging = logging === field.id;
+
+          return (
+            <div key={field.id} style={{ background:C.white, borderRadius:12, overflow:"hidden",
+              border:`1px solid ${C.border}`, boxShadow:"0 1px 4px rgba(0,0,0,0.05)" }}>
+              {/* Colour-coded top bar */}
+              <div style={{ height:4, background:status.color }} />
+
+              <div style={{ padding:"16px 18px" }}>
+                <div style={{ display:"flex", justifyContent:"space-between", alignItems:"flex-start", marginBottom:12 }}>
+                  <div>
+                    <div style={{ fontWeight:700, fontSize:15, color:C.text }}>{field.name}</div>
+                    <div style={{ fontSize:12, color:C.muted, marginTop:2 }}>{field.location}</div>
+                  </div>
+                  <span style={{ fontSize:11, padding:"3px 10px", borderRadius:20, fontWeight:700,
+                    background:`${status.color}18`, color:status.color, flexShrink:0, marginLeft:8 }}>
+                    {status.label}
+                  </span>
+                </div>
+
+                {/* Progress bar */}
+                <div style={{ background:"#F0EEE8", borderRadius:4, height:6, marginBottom:10, overflow:"hidden" }}>
+                  <div style={{ height:"100%", borderRadius:4, transition:"width 0.4s",
+                    background:status.color, width:`${Math.min(status.pct,100)}%` }} />
+                </div>
+
+                {/* Last lined / days since */}
+                <div style={{ fontSize:12, color:C.sub, marginBottom:8 }}>
+                  {last
+                    ? <>Last lined: <strong style={{ color:C.text }}>
+                        {fmtDate(last.linedAt, { weekday:"long", month:"long", day:"numeric" })}
+                      </strong>
+                      {last.linedBy && <span style={{ color:C.muted }}> by {last.linedBy}</span>}
+                      {days !== null && <span style={{ color:status.color, fontWeight:600 }}> · {days}d ago</span>}
+                    </>
+                    : <span style={{ color:C.danger }}>Never logged — no baseline recorded</span>
+                  }
+                </div>
+
+                {/* Next game */}
+                {next && (
+                  <div style={{ fontSize:12, color:C.muted, marginBottom:12 }}>
+                    Next game: <strong style={{ color:C.text }}>
+                      {fmtDate(next.date, { weekday:"short", month:"short", day:"numeric" })}
+                    </strong>
+                    {next.time && <span> at {next.time}</span>}
+                    {(() => {
+                      const daysToGame = Math.floor((new Date(next.date) - new Date(today)) / 86400000);
+                      if (daysToGame >= 0 && daysToGame <= 3 && (days === null || days > FRESH_DAYS)) {
+                        return <span style={{ color:C.danger, fontWeight:600 }}> — line before this!</span>;
+                      }
+                      return null;
+                    })()}
+                  </div>
+                )}
+
+                {/* Log lining button */}
+                <button
+                  onClick={() => logLining(field.id)}
+                  disabled={isLogging}
+                  style={{ width:"100%", padding:"9px", background:status.color, color:C.white,
+                    border:"none", borderRadius:8, fontSize:13, fontWeight:700,
+                    cursor:isLogging?"not-allowed":"pointer", opacity:isLogging?0.6:1,
+                    fontFamily:"DM Sans,sans-serif", transition:"opacity 0.15s" }}>
+                  {isLogging ? "Logging…" : "Log Lined Today"}
+                </button>
+              </div>
+
+              {/* Recent history */}
+              {liningLogs.filter(l => l.fieldId === field.id).length > 1 && (
+                <div style={{ borderTop:`1px solid ${C.border}`, padding:"10px 18px" }}>
+                  <div style={{ fontSize:10, fontWeight:700, color:C.muted, letterSpacing:0.6, marginBottom:6 }}>
+                    RECENT HISTORY
+                  </div>
+                  {liningLogs
+                    .filter(l => l.fieldId === field.id)
+                    .sort((a,b) => b.linedAt.localeCompare(a.linedAt))
+                    .slice(0,3)
+                    .map(l => (
+                      <div key={l.id} style={{ fontSize:12, color:C.sub, padding:"3px 0",
+                        display:"flex", justifyContent:"space-between" }}>
+                        <span>{fmtDate(l.linedAt, { weekday:"short", month:"short", day:"numeric" })}</span>
+                        {l.linedBy && <span style={{ color:C.muted }}>{l.linedBy}</span>}
+                      </div>
+                    ))
+                  }
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+/* ── Today's Schedule (read-only) ─────────────────────────────────────────── */
+function TodaySchedule({ fields, games, practices, today }) {
+  const todayGames = games
+    .filter(g => g.date === today)
+    .sort((a,b) => (a.time||"").localeCompare(b.time||""));
+  const todayPractices = practices
+    .filter(p => p.date === today)
+    .sort((a,b) => (a.time||"").localeCompare(b.time||""));
+
+  const formatted = fmtDate(today, { weekday:"long", month:"long", day:"numeric", year:"numeric" });
+
+  return (
+    <div>
+      <PageHeader title="Today's Schedule" subtitle={formatted} />
+
+      {todayGames.length === 0 && todayPractices.length === 0 && (
+        <EmptyState icon="calendar" msg="No games or practices scheduled today." />
+      )}
+
+      {todayGames.length > 0 && (
+        <div style={{ marginBottom:24 }}>
+          <div style={{ fontSize:11, fontWeight:700, color:C.muted, letterSpacing:0.8, marginBottom:10 }}>
+            GAMES · {todayGames.length}
+          </div>
+          <div style={{ display:"flex", flexDirection:"column", gap:8 }}>
+            {todayGames.map(g => (
+              <div key={g.id} style={{ background:C.white, borderRadius:10, padding:"14px 18px",
+                border:`1px solid ${C.border}`, display:"flex", alignItems:"center", gap:14 }}>
+                <div style={{ fontFamily:"Oswald,sans-serif", fontSize:20, color:C.red,
+                  fontWeight:700, minWidth:64, flexShrink:0 }}>{g.time||"—"}</div>
+                <div style={{ flex:1 }}>
+                  <div style={{ fontWeight:700, fontSize:14, color:C.text }}>
+                    {g.homeTeamName} <span style={{ color:C.muted, fontWeight:400 }}>vs</span> {g.awayTeamName}
+                  </div>
+                  <div style={{ fontSize:12, color:C.muted, marginTop:2 }}>{g.fieldName}</div>
+                </div>
+                {g.ageGroup && (
+                  <span style={{ fontSize:11, padding:"2px 8px", borderRadius:10,
+                    background:C.red, color:C.white, fontWeight:700, flexShrink:0 }}>{g.ageGroup}</span>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {todayPractices.length > 0 && (
+        <div>
+          <div style={{ fontSize:11, fontWeight:700, color:C.muted, letterSpacing:0.8, marginBottom:10 }}>
+            PRACTICES · {todayPractices.length}
+          </div>
+          <div style={{ display:"flex", flexDirection:"column", gap:8 }}>
+            {todayPractices.map(p => (
+              <div key={p.id} style={{ background:C.white, borderRadius:10, padding:"14px 18px",
+                border:`1px solid ${C.border}`, display:"flex", alignItems:"center", gap:14 }}>
+                <div style={{ fontFamily:"Oswald,sans-serif", fontSize:20, color:"#185FA5",
+                  fontWeight:700, minWidth:64, flexShrink:0 }}>{p.time||"—"}</div>
+                <div style={{ flex:1 }}>
+                  <div style={{ fontWeight:700, fontSize:14, color:C.text }}>{p.teamName}</div>
+                  <div style={{ fontSize:12, color:C.muted, marginTop:2 }}>{p.fieldName}</div>
+                </div>
+                {p.ageGroup && (
+                  <span style={{ fontSize:11, padding:"2px 8px", borderRadius:10,
+                    background:"#185FA520", color:"#185FA5", fontWeight:700, flexShrink:0 }}>{p.ageGroup}</span>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -3329,7 +3691,9 @@ const ICONS = {
   "circle-check":   <><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></>,
   "alert-triangle": <><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></>,
   "calendar-event": <><rect x="3" y="4" width="18" height="18" rx="2" ry="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/><rect x="8" y="14" width="2" height="3" rx="0.5"/></>,
-  "check":          <><polyline points="20 6 9 17 4 12"/></>,
+  "layout-grid":    <><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></>,
+  "chevron-down":   <><polyline points="6 9 12 15 18 9"/></>,
+  "chevron-up":     <><polyline points="18 15 12 9 6 15"/></>,
 };
 function Icon({ name, size=16, color="currentColor" }) {
   const paths = ICONS[name] || ICONS["check"];
@@ -3345,7 +3709,7 @@ function Icon({ name, size=16, color="currentColor" }) {
 }
 
 function GFont() {
-  return <style>{`@import url('https://fonts.googleapis.com/css2?family=Oswald:wght@400;500;600;700&family=DM+Sans:ital,wght@0,400;0,500;0,600;1,400&display=swap'); *{box-sizing:border-box;} button{font-family:'DM Sans',sans-serif;} input,select{font-family:'DM Sans',sans-serif;}`}</style>;
+  return <style>{`@import url('https://fonts.googleapis.com/css2?family=Oswald:wght@400;500;600;700&family=DM+Sans:ital,wght@0,400;0,500;0,600;1,400&display=swap'); *{box-sizing:border-box;} button{font-family:'DM Sans',sans-serif;} input,select{font-family:'DM Sans',sans-serif;} .sched-del{opacity:0;transition:opacity 0.12s;} .sched-row:hover .sched-del{opacity:1;}`}</style>;
 }
 
 /* Full weekday + month — how a volunteer actually says it */
