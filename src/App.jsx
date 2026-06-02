@@ -166,6 +166,68 @@ function practiceOverlapsBlock(practiceTime, block) {
   return ps < be && pe > bs;
 }
 
+/* ─── SHARED FIELD STATUS ──────────────────────────────────────
+   Single source of truth for a field's availability on a date.
+   Used by both the Fields tile view and the Field Calendar so they
+   never disagree. Practices are slot-limited by capacity, measured
+   as PEAK CONCURRENT occupancy (two non-overlapping practices = 1
+   slot used at peak, not 2). Games book the whole field. */
+const STATUS_COLORS = {
+  blocked: "#EF4444",  // C.danger
+  game:    "#F59E0B",  // C.warn
+  open:    "#10B981",  // C.success
+  partial: "#8B5CF6",
+  full:    "#F59E0B",  // C.warn
+};
+function computeFieldStatus({ fieldId, date, cap = 2, blocked = [], games = [], practices = [] }) {
+  const dayB = blocked.filter(b => b.fieldId === fieldId && b.date === date);
+
+  // Full-day block → unavailable
+  if (dayB.some(b => b.type === "full" || !b.startTime))
+    return { state:"blocked", label:"Blocked", color:STATUS_COLORS.blocked, peak:0, cap, windows:[] };
+
+  // Game books the whole field
+  const gameBlock = dayB.find(b => b.eventType === "game" || b.eventType === "unavailable");
+  const realGame  = games.find(g => g.fieldId === fieldId && g.date === date);
+  if (gameBlock || realGame) {
+    const t = realGame?.time || gameBlock?.startTime || "";
+    return { state:"game", label:"Game", color:STATUS_COLORS.game, peak:0, cap, windows:[], gameTime:t };
+  }
+
+  // Practice windows in minutes {s, e}
+  const windows = [
+    ...dayB
+      .filter(b => b.eventType === "practice" && b.startTime)
+      .map(b => {
+        const s = timeToMin(b.startTime);
+        const e = b.endTime ? timeToMin(b.endTime) : s + 60;
+        return s >= 0 ? { s, e: e >= 0 ? e : s + 60 } : null;
+      }),
+    ...practices
+      .filter(p => p.fieldId === fieldId && p.date === date && p.time)
+      .map(p => {
+        const s = timeToMin(p.time);
+        const e = p.endTime ? timeToMin(p.endTime) : s + 60;
+        return s >= 0 ? { s, e: e >= 0 ? e : s + 60 } : null;
+      }),
+  ].filter(Boolean);
+
+  const count = dayB.filter(b => b.eventType === "practice").length
+    + practices.filter(p => p.fieldId === fieldId && p.date === date).length;
+
+  if (count === 0)
+    return { state:"open", label:"Open", color:STATUS_COLORS.open, peak:0, cap, windows:[] };
+
+  // Peak concurrent occupancy across all windows
+  const peak = windows.length
+    ? Math.max(...windows.map(w => windows.filter(o => o.s < w.e && o.e > w.s).length))
+    : count;  // fall back to raw count if no parseable times
+
+  if (peak < cap)
+    return { state:"partial", label:`${peak}/${cap} slots`, color:STATUS_COLORS.partial, peak, cap, windows };
+  return { state:"full", label:`${peak}/${cap} slots`, color:STATUS_COLORS.full, peak, cap, windows };
+}
+
 /* ─── CSC FIELDS ──────────────────────────────────────────── */
 const CSC_FIELDS = [
   { name:"MCMINN 9v9",                       location:"McMinn Park",            types:["9v9"],          practiceCapacity:2 },
@@ -853,61 +915,27 @@ function FieldsManager({ fields, blocked, games, practices = [], upFields, upBlo
     return `${d} · All Day`;
   };
 
-  // Capacity-aware status for the selected date
+  // Capacity-aware status for the selected date (uses shared helper)
   const getSlotStatus = (field) => {
     const cap = field.practiceCapacity ?? 2;
-    const dayBlocks = blocked.filter(b => b.fieldId===field.id && b.date===viewDate);
+    const s = computeFieldStatus({
+      fieldId: field.id, date: viewDate, cap, blocked, games, practices,
+    });
 
-    // Full-day block → unavailable entirely
-    const fullBlock = dayBlocks.find(b => b.type==="full" || !b.startTime);
-    if (fullBlock)
-      return { label:"Blocked", color:C.danger, detail:"All day" };
-
-    // Game books the whole field
-    const gameBlock = dayBlocks.find(b => b.eventType==="game" || b.eventType==="unavailable");
-    const realGame  = games.find(g => g.fieldId===field.id && g.date===viewDate);
-    if (gameBlock || realGame) {
-      const t = realGame?.time || gameBlock?.startTime || "";
-      return { label:"Game", color:C.warn, detail: t ? `Kickoff ${t}` : "" };
-    }
-
-    // Practices each consume one slot (capacity-limited)
-    const dayPractices = practices.filter(p => p.fieldId===field.id && p.date===viewDate);
-    const practiceBlocks = dayBlocks.filter(b => b.eventType==="practice");
-    const pracUsed = dayPractices.length + practiceBlocks.length;
-
-    if (pracUsed === 0)
-      return { label:"Open", color:C.success, detail:"All day" };
-
-    // Build the occupied time span across all practice bookings
-    const ranges = [
-      ...dayPractices.map(p => {
-        const s = timeToMin(p.time);
-        if (s < 0) return null;
-        // Use endTime if present, else assume 60-min practice
-        const e = p.endTime ? timeToMin(p.endTime) : s + 60;
-        return [s, e >= 0 ? e : s + 60];
-      }),
-      ...practiceBlocks.map(b => {
-        const s = timeToMin(b.startTime), e = timeToMin(b.endTime);
-        if (s < 0) return null;
-        return [s, e >= 0 ? e : s + 60];
-      }),
-    ].filter(Boolean);
-
+    // Add a human time detail on top of the shared status
     let detail = "";
-    if (ranges.length) {
-      const earliest = Math.min(...ranges.map(r => r[0]));
-      const latest   = Math.max(...ranges.map(r => r[1]));
+    if (s.state === "blocked")      detail = "All day";
+    else if (s.state === "game")    detail = s.gameTime ? `Kickoff ${s.gameTime}` : "";
+    else if (s.state === "open")    detail = "All day";
+    else if (s.windows.length) {
+      const earliest = Math.min(...s.windows.map(w => w.s));
+      const latest   = Math.max(...s.windows.map(w => w.e));
       detail = `Busy ${minToTime(earliest)}–${minToTime(latest)}`;
     } else {
-      // Slots are used but no parseable time — still tell the user it's partially booked
-      detail = pracUsed === 1 ? "1 practice booked" : `${pracUsed} practices booked`;
+      detail = s.peak === 1 ? "1 practice booked" : `${s.peak} practices booked`;
     }
 
-    if (pracUsed < cap)
-      return { label:`${pracUsed}/${cap} slots`, color:"#8B5CF6", detail };
-    return { label:`${pracUsed}/${cap} slots`, color:C.warn, detail };
+    return { label: s.label, color: s.color, detail };
   };
 
   return (
@@ -1251,36 +1279,9 @@ function ScheduleViewer({ games, practices = [], blocked = [], fields = [], upGa
 
   // ── Field availability for a given date ──────────────────
   const fieldStatusForDate = (fieldId, date) => {
-    const cap  = fields.find(f=>f.id===fieldId)?.practiceCapacity ?? 2;
-    const dayB = blocked.filter(b => b.fieldId===fieldId && b.date===date);
-
-    if (dayB.some(b => b.type==="full" || !b.startTime))
-      return { label:"Blocked", color:C.danger, tip:"Blocked" };
-
-    const hasGame = dayB.some(b=>b.eventType==="game"||b.eventType==="unavailable") ||
-                    games.some(g=>g.fieldId===fieldId && g.date===date);
-    if (hasGame) return { label:"Game", color:C.warn, tip:"Game" };
-
-    // Build list of practice windows {start, end} in minutes
-    const windows = [
-      ...dayB
-        .filter(b => b.eventType==="practice" && b.startTime && b.endTime)
-        .map(b => ({ s: timeToMin(b.startTime), e: timeToMin(b.endTime) })),
-      ...practices
-        .filter(p => p.fieldId===fieldId && p.date===date && p.time)
-        .map(p => ({ s: timeToMin(p.time), e: timeToMin(p.time) + 60 })),
-    ];
-
-    if (windows.length === 0) return { label:"Open", color:C.success, tip:"Open" };
-
-    // Peak concurrent occupancy — check at each unique start time
-    const peakUsed = Math.max(...windows.map(w =>
-      windows.filter(o => o.s < w.e && o.e > w.s).length
-    ));
-
-    if (peakUsed <= 0)  return { label:"Open", color:C.success, tip:"Open" };
-    if (peakUsed < cap) return { label:`${peakUsed}/${cap} slots`, color:"#8B5CF6", tip:`${peakUsed}/${cap} slots` };
-    return                     { label:`Full (${peakUsed}/${cap})`, color:C.warn, tip:`Full (${peakUsed}/${cap})` };
+    const cap = fields.find(f=>f.id===fieldId)?.practiceCapacity ?? 2;
+    const s = computeFieldStatus({ fieldId, date, cap, blocked, games, practices });
+    return { label: s.label, color: s.color };
   };
 
   // ── Delete helpers ────────────────────────────────────────
@@ -1392,7 +1393,7 @@ function ScheduleViewer({ games, practices = [], blocked = [], fields = [], upGa
                         </div>
                         <span style={{ fontSize:12, padding:"3px 10px", borderRadius:10, fontWeight:700,
                           background:`${st.color}18`, color:st.color, flexShrink:0, marginLeft:8 }}>
-                          {st.label} {st.tip}
+                          {st.label}
                         </span>
                       </div>
                       {fieldEvts.length > 0 && (
