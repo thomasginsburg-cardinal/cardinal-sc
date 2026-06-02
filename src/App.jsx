@@ -144,9 +144,12 @@ const C = {
 /* ─── TIME HELPERS ────────────────────────────────────────── */
 function timeToMin(t) {
   if (!t) return -1;
-  const m = t.trim().toUpperCase().match(/^(\d{1,2}):(\d{2})\s*(AM|PM)?$/);
+  // Take only the first time token if a range was passed (e.g. "6:00 PM - 7:00 PM")
+  const first = String(t).split(/[-–—]/)[0].trim().toUpperCase();
+  // Accept "H:MM", "HH:MM", "H", "HH" with optional AM/PM
+  const m = first.match(/^(\d{1,2})(?::(\d{2}))?\s*(AM|PM)?$/);
   if (!m) return -1;
-  let [, h, min, p] = m; h = parseInt(h); min = parseInt(min);
+  let [, h, min, p] = m; h = parseInt(h); min = min ? parseInt(min) : 0;
   if (p === "PM" && h !== 12) h += 12;
   if (p === "AM" && h === 12) h = 0;
   return h * 60 + min;
@@ -880,11 +883,15 @@ function FieldsManager({ fields, blocked, games, practices = [], upFields, upBlo
     const ranges = [
       ...dayPractices.map(p => {
         const s = timeToMin(p.time);
-        return s >= 0 ? [s, s + 60] : null;
+        if (s < 0) return null;
+        // Use endTime if present, else assume 60-min practice
+        const e = p.endTime ? timeToMin(p.endTime) : s + 60;
+        return [s, e >= 0 ? e : s + 60];
       }),
       ...practiceBlocks.map(b => {
         const s = timeToMin(b.startTime), e = timeToMin(b.endTime);
-        return (s >= 0 && e >= 0) ? [s, e] : null;
+        if (s < 0) return null;
+        return [s, e >= 0 ? e : s + 60];
       }),
     ].filter(Boolean);
 
@@ -893,6 +900,9 @@ function FieldsManager({ fields, blocked, games, practices = [], upFields, upBlo
       const earliest = Math.min(...ranges.map(r => r[0]));
       const latest   = Math.max(...ranges.map(r => r[1]));
       detail = `Busy ${minToTime(earliest)}–${minToTime(latest)}`;
+    } else {
+      // Slots are used but no parseable time — still tell the user it's partially booked
+      detail = pracUsed === 1 ? "1 practice booked" : `${pracUsed} practices booked`;
     }
 
     if (pracUsed < cap)
