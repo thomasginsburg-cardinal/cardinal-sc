@@ -854,15 +854,50 @@ function FieldsManager({ fields, blocked, games, practices = [], upFields, upBlo
   const getSlotStatus = (field) => {
     const cap = field.practiceCapacity ?? 2;
     const dayBlocks = blocked.filter(b => b.fieldId===field.id && b.date===viewDate);
-    if (dayBlocks.some(b => b.type==="full" || !b.startTime))
-      return { label:"Blocked", color:C.danger };
-    const hasGame = dayBlocks.some(b => b.eventType==="game" || b.eventType==="unavailable")
-      || games.some(g => g.fieldId===field.id && g.date===viewDate);
-    if (hasGame) return { label:"Game", color:C.warn };
-    const pracUsed = dayBlocks.filter(b => b.eventType==="practice").length;
-    if (pracUsed === 0) return { label:"Open", color:C.success };
-    if (pracUsed < cap) return { label:`${pracUsed}/${cap} slots`, color:"#8B5CF6" };
-    return { label:`${pracUsed}/${cap} slots`, color:C.warn };
+
+    // Full-day block → unavailable entirely
+    const fullBlock = dayBlocks.find(b => b.type==="full" || !b.startTime);
+    if (fullBlock)
+      return { label:"Blocked", color:C.danger, detail:"All day" };
+
+    // Game books the whole field
+    const gameBlock = dayBlocks.find(b => b.eventType==="game" || b.eventType==="unavailable");
+    const realGame  = games.find(g => g.fieldId===field.id && g.date===viewDate);
+    if (gameBlock || realGame) {
+      const t = realGame?.time || gameBlock?.startTime || "";
+      return { label:"Game", color:C.warn, detail: t ? `Kickoff ${t}` : "" };
+    }
+
+    // Practices each consume one slot (capacity-limited)
+    const dayPractices = practices.filter(p => p.fieldId===field.id && p.date===viewDate);
+    const practiceBlocks = dayBlocks.filter(b => b.eventType==="practice");
+    const pracUsed = dayPractices.length + practiceBlocks.length;
+
+    if (pracUsed === 0)
+      return { label:"Open", color:C.success, detail:"All day" };
+
+    // Build the occupied time span across all practice bookings
+    const ranges = [
+      ...dayPractices.map(p => {
+        const s = timeToMin(p.time);
+        return s >= 0 ? [s, s + 60] : null;
+      }),
+      ...practiceBlocks.map(b => {
+        const s = timeToMin(b.startTime), e = timeToMin(b.endTime);
+        return (s >= 0 && e >= 0) ? [s, e] : null;
+      }),
+    ].filter(Boolean);
+
+    let detail = "";
+    if (ranges.length) {
+      const earliest = Math.min(...ranges.map(r => r[0]));
+      const latest   = Math.max(...ranges.map(r => r[1]));
+      detail = `Busy ${minToTime(earliest)}–${minToTime(latest)}`;
+    }
+
+    if (pracUsed < cap)
+      return { label:`${pracUsed}/${cap} slots`, color:"#8B5CF6", detail };
+    return { label:`${pracUsed}/${cap} slots`, color:C.warn, detail };
   };
 
   return (
@@ -922,10 +957,15 @@ function FieldsManager({ fields, blocked, games, practices = [], upFields, upBlo
                   </div>
                   <Icon name={isOpen ? "chevron-up" : "chevron-down"} size={15} color={C.muted} />
                 </div>
-                <span style={{ display:"inline-block", marginTop:8, fontSize:11, padding:"2px 9px",
-                  borderRadius:20, background:`${slot.color}1A`, color:slot.color, fontWeight:700 }}>
-                  {slot.label}
-                </span>
+                <div style={{ display:"flex", alignItems:"center", gap:9, marginTop:8, flexWrap:"wrap" }}>
+                  <span style={{ display:"inline-block", fontSize:11, padding:"2px 9px",
+                    borderRadius:20, background:`${slot.color}1A`, color:slot.color, fontWeight:700 }}>
+                    {slot.label}
+                  </span>
+                  {slot.detail && (
+                    <span style={{ fontSize:11, color:C.muted, fontWeight:500 }}>{slot.detail}</span>
+                  )}
+                </div>
               </div>
 
               {/* Expanded detail */}
