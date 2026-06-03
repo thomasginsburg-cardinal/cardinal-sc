@@ -151,13 +151,32 @@ function timeToMin(t) {
   if (!m) return -1;
   let [, h, min, p] = m; h = parseInt(h); min = min ? parseInt(min) : 0;
   if (p === "PM" && h !== 12) h += 12;
-  if (p === "AM" && h === 12) h = 0;
+  else if (p === "AM" && h === 12) h = 0;
+  else if (!p && h >= 1 && h < 9) {
+    // No AM/PM given. Club fields open ~9am, so a bare time before 9
+    // is far more likely PM (e.g. "6:00" = 6 PM practice). Times 9–12
+    // stay morning; 13–23 are already unambiguous 24-hour values.
+    h += 12;
+  }
   return h * 60 + min;
 }
 function minToTime(m) {
   const h = Math.floor(m/60), mn = m%60, period = h>=12?"PM":"AM";
   const disp = h>12?h-12:h===0?12:h;
   return `${disp}:${String(mn).padStart(2,"0")} ${period}`;
+}
+/* Display a stored time string consistently with how we parse it
+   (so "06:00" shows as "6:00 PM", matching the availability logic). */
+function fmtTime(t) {
+  if (!t) return "";
+  const m = timeToMin(t);
+  return m >= 0 ? minToTime(m) : String(t);
+}
+/* Format a start–end range for display. */
+function fmtRange(start, end) {
+  const s = fmtTime(start), e = fmtTime(end);
+  if (s && e) return `${s}–${e}`;
+  return s || e || "";
 }
 function practiceOverlapsBlock(practiceTime, block) {
   if (block.type === "full" || !block.startTime) return true;
@@ -911,7 +930,7 @@ function FieldsManager({ fields, blocked, games, practices = [], upFields, upBlo
 
   const fmtBlock = (b) => {
     const d = new Date(b.date+"T12:00:00").toLocaleDateString("en-US",{weekday:"long",month:"long",day:"numeric"});
-    if (b.type==="window" && b.startTime && b.endTime) return `${d} · ${b.startTime}–${b.endTime}`;
+    if (b.type==="window" && b.startTime && b.endTime) return `${d} · ${fmtRange(b.startTime, b.endTime)}`;
     return `${d} · All Day`;
   };
 
@@ -1035,7 +1054,7 @@ function FieldsManager({ fields, blocked, games, practices = [], upFields, upBlo
                       .map(b => ({
                         id:b.id, kind:"block",
                         label: b.eventType==="game" ? "Game" : b.eventType==="practice" ? "Practice" : "Block",
-                        time: (b.startTime && b.endTime) ? `${b.startTime}–${b.endTime}` : "All day",
+                        time: (b.startTime && b.endTime) ? fmtRange(b.startTime, b.endTime) : "All day",
                         detail: b.reason || "",
                         removable: true,
                       }));
@@ -1361,7 +1380,7 @@ function ScheduleViewer({ games, practices = [], blocked = [], fields = [], upGa
                             background:"#EDE9FE", color:"#6D28D9", fontWeight:600 }}>IMPORTED</span>}
                         </div>
                         <div style={{ fontSize:12, color:C.muted, marginTop:3 }}>
-                          {x.time||"—"}{x.endTime?`–${x.endTime}`:""} · {x.fieldName||"—"}
+                          {x.time?fmtTime(x.time):"—"}{x.endTime?`–${fmtTime(x.endTime)}`:""} · {x.fieldName||"—"}
                         </div>
                       </div>
                       <button onClick={() => isImp?delImported(x.id):isGame?delGame(x.id):delPractice(x.id)}
@@ -1416,7 +1435,7 @@ function ScheduleViewer({ games, practices = [], blocked = [], fields = [], upGa
                                 </span>
                               )}
                               <span style={{ color:C.muted, marginLeft:"auto", whiteSpace:"nowrap" }}>
-                                {x.time||""}{x.endTime ? `–${x.endTime}` : ""}
+                                {x.time?fmtTime(x.time):""}{x.endTime ? `–${fmtTime(x.endTime)}` : ""}
                               </span>
                             </div>
                           ))}
@@ -1587,7 +1606,7 @@ function ScheduleViewer({ games, practices = [], blocked = [], fields = [], upGa
                                     <span style={{ width:8,height:8,borderRadius:"50%",background:isGame?C.danger:"#185FA5",flexShrink:0,display:"inline-block" }} />
                                   </td>
                                   <td style={{ padding:"10px 14px", fontSize:13, fontWeight:600, color:C.text, whiteSpace:"nowrap", width:90 }}>
-                                    {x.time||"—"}{x.endTime?`–${x.endTime}`:""}
+                                    {x.time?fmtTime(x.time):"—"}{x.endTime?`–${fmtTime(x.endTime)}`:""}
                                   </td>
                                   <td style={{ padding:"10px 14px", width:60 }}>
                                     {x.ageGroup && <span style={{ fontSize:11, padding:"2px 8px", borderRadius:10,
@@ -1871,7 +1890,7 @@ function ScheduleGenerator({ teams, fields, games, upGames, onDone, activeLeague
                         <td style={{ padding:"9px 14px", fontSize:13, fontWeight:600, color:C.text }}>
                           {new Date(g.date+"T12:00:00").toLocaleDateString("en-US",{weekday:"long",month:"long",day:"numeric"})}
                         </td>
-                        <td style={{ padding:"9px 14px", fontSize:13, color:C.sub }}>{g.time}</td>
+                        <td style={{ padding:"9px 14px", fontSize:13, color:C.sub }}>{fmtTime(g.time)}</td>
                         <td style={{ padding:"9px 14px", fontSize:13, fontWeight:500 }}>{g.homeTeamName}</td>
                         <td style={{ padding:"9px 14px", fontSize:13, color:C.sub }}>vs {g.awayTeamName}</td>
                         <td style={{ padding:"9px 14px", fontSize:13, color:C.muted }}>{g.fieldName}</td>
@@ -2027,7 +2046,7 @@ function GameCard({ game, teamId, past }) {
           {isHome ? "Home" : "Away"} vs <span style={{ color:C.red }}>{opp}</span>
         </div>
         <div style={{ fontSize:13, color:C.muted, marginTop:3 }}>
-          {game.time} &nbsp;·&nbsp; {game.fieldName}
+          {fmtTime(game.time)} &nbsp;·&nbsp; {game.fieldName}
         </div>
       </div>
       <div style={{ textAlign:"right", flexShrink:0 }}>
@@ -2117,7 +2136,7 @@ function FieldCalendarView({ fields, blocked, games, practices = [] }) {
                   <div style={{ fontSize:10, fontWeight:700, color:C.danger, letterSpacing:0.5, marginBottom:4 }}>BLOCKED WINDOWS</div>
                   {fWindows.map(b => (
                     <div key={b.id} style={{ fontSize:12, color:C.danger, padding:"2px 0" }}>
-                      {b.startTime}–{b.endTime}{b.reason ? ` · ${b.reason}` : ""}
+                      {fmtRange(b.startTime, b.endTime)}{b.reason ? ` · ${b.reason}` : ""}
                     </div>
                   ))}
                 </div>
@@ -2127,12 +2146,12 @@ function FieldCalendarView({ fields, blocked, games, practices = [] }) {
                   <div style={{ fontSize:10, fontWeight:700, color:C.warn, letterSpacing:0.5, marginBottom:4 }}>GAMES</div>
                   {gameBlocks.map(b => (
                     <div key={b.id} style={{ fontSize:12, color:C.sub, padding:"2px 0" }}>
-                      {b.startTime}–{b.endTime} · {b.reason}
+                      {fmtRange(b.startTime, b.endTime)} · {b.reason}
                     </div>
                   ))}
                   {fGames.map(g => (
                     <div key={g.id} style={{ fontSize:12, color:C.sub, padding:"2px 0" }}>
-                      {g.time} — <strong>{g.homeTeamName}</strong> vs {g.awayTeamName}
+                      {fmtTime(g.time)} — <strong>{g.homeTeamName}</strong> vs {g.awayTeamName}
                       <span style={{ marginLeft:6, background:C.red, color:"#fff",
                         fontSize:10, padding:"1px 5px", borderRadius:8 }}>{g.ageGroup}</span>
                     </div>
@@ -2147,12 +2166,12 @@ function FieldCalendarView({ fields, blocked, games, practices = [] }) {
                   </div>
                   {pracBlocks.map(b => (
                     <div key={b.id} style={{ fontSize:12, color:C.sub, padding:"2px 0" }}>
-                      {b.startTime}–{b.endTime} · <strong>{b.reason}</strong>
+                      {fmtRange(b.startTime, b.endTime)} · <strong>{b.reason}</strong>
                     </div>
                   ))}
                   {fPractices.map(p => (
                     <div key={p.id} style={{ fontSize:12, color:C.sub, padding:"2px 0" }}>
-                      {p.time} · 1 hr — <strong>{p.teamName}</strong>
+                      {fmtTime(p.time)} · 1 hr — <strong>{p.teamName}</strong>
                       <span style={{ marginLeft:6, background:C.success, color:"#fff",
                         fontSize:10, padding:"1px 5px", borderRadius:8 }}>{p.ageGroup}</span>
                     </div>
@@ -2219,7 +2238,7 @@ function PracticesAdmin({ practices, teams, fields, upPractices }) {
                       <td style={{ padding:"10px 14px", fontSize:13, fontWeight:600, color:C.text }}>
                         {new Date(p.date+"T12:00:00").toLocaleDateString("en-US",{weekday:"long",month:"long",day:"numeric"})}
                       </td>
-                      <td style={{ padding:"10px 14px", fontSize:13, color:C.sub }}>{p.time}</td>
+                      <td style={{ padding:"10px 14px", fontSize:13, color:C.sub }}>{fmtTime(p.time)}</td>
                       <td style={{ padding:"10px 14px", fontSize:13, color:C.text, fontWeight:500 }}>
                         <span style={{ fontSize:10, background:C.success, color:"#fff",
                           padding:"1px 6px", borderRadius:8, marginRight:6 }}>{p.ageGroup}</span>
@@ -2284,7 +2303,7 @@ function PracticesCoach({ user, team, practices, allPractices, fields, blocked, 
         <p><strong>Coach:</strong> ${full.coachName}</p>
         <p><strong>Requested Field:</strong> ${full.fieldName}</p>
         <p><strong>Date:</strong> ${new Date(full.date+"T12:00:00").toLocaleDateString("en-US",{weekday:"long",month:"long",day:"numeric",year:"numeric"})}</p>
-        <p><strong>Time:</strong> ${full.startTime} – ${full.endTime}</p>
+        <p><strong>Time:</strong> ${fmtTime(full.startTime)} – ${fmtTime(full.endTime)}</p>
         ${full.notes ? `<p><strong>Notes:</strong> ${full.notes}</p>` : ""}
         <p><a href="${window.location.origin}">Log in to review →</a></p>
       `,
@@ -2395,7 +2414,7 @@ function PracticeCard({ practice: p, onEdit, onDelete, past }) {
       <div style={{ flex:1 }}>
         <div style={{ fontWeight:700, fontSize:15, color:C.text }}>Practice Session</div>
         <div style={{ fontSize:13, color:C.muted, marginTop:3 }}>
-          {p.time} · 1 hr · {p.fieldName}
+          {fmtTime(p.time)} · 1 hr · {p.fieldName}
         </div>
         {p.notes && (
           <div style={{ fontSize:12, color:C.sub, marginTop:4, fontStyle:"italic" }}>"{p.notes}"</div>
@@ -2432,7 +2451,7 @@ function PracticeForm({ initial, fields, blocked, games, allPractices, teamId, o
     if (!v.date) return [];
     const fGames     = games.filter(g => g.fieldId===fieldId && g.date===v.date);
     const fPractices = allPractices.filter(p => p.fieldId===fieldId && p.date===v.date && p.id!==initial?.id);
-    return [...fGames.map(g=>`Game ${g.time}`), ...fPractices.map(p=>`Practice ${p.time} ${p.teamName}`)];
+    return [...fGames.map(g=>`Game ${fmtTime(g.time)}`), ...fPractices.map(p=>`Practice ${fmtTime(p.time)} ${p.teamName}`)];
   };
 
   const handleFieldChange = (e) => {
@@ -2786,7 +2805,7 @@ function RequestStatusCard({ req: r, onCancel }) {
             {r.fieldName}
           </div>
           <div style={{ fontSize:13, color:C.muted, marginTop:3 }}>
-            {d.toLocaleDateString("en-US",{weekday:"long",month:"long",day:"numeric"})} · {r.startTime}–{r.endTime}
+            {d.toLocaleDateString("en-US",{weekday:"long",month:"long",day:"numeric"})} · {fmtRange(r.startTime, r.endTime)}
           </div>
           {r.notes && <div style={{ fontSize:12, color:C.sub, marginTop:4, fontStyle:"italic" }}>"{r.notes}"</div>}
         </div>
@@ -2848,7 +2867,7 @@ function RequestsAdmin({ requests }) {
                   <div>
                     <div style={{ fontWeight:700, fontSize:14 }}>{r.teamName} → {r.fieldName}</div>
                     <div style={{ fontSize:13, color:C.muted, marginTop:2 }}>
-                      {new Date(r.date+"T12:00:00").toLocaleDateString("en-US",{weekday:"long",month:"long",day:"numeric"})} · {r.startTime}–{r.endTime} · {r.coachName}
+                      {new Date(r.date+"T12:00:00").toLocaleDateString("en-US",{weekday:"long",month:"long",day:"numeric"})} · {fmtRange(r.startTime, r.endTime)} · {r.coachName}
                     </div>
                   </div>
                   <span style={{ fontSize:11, padding:"3px 10px", borderRadius:10, fontWeight:700,
@@ -3201,7 +3220,7 @@ function LiningTracker({ fields, games, liningLogs, upLiningLogs, user, today })
                     Next game: <strong style={{ color:C.text }}>
                       {fmtDate(next.date, { weekday:"short", month:"short", day:"numeric" })}
                     </strong>
-                    {next.time && <span> at {next.time}</span>}
+                    {next.time && <span> at {fmtTime(next.time)}</span>}
                     {(() => {
                       const daysToGame = Math.floor((new Date(next.date) - new Date(today)) / 86400000);
                       if (daysToGame >= 0 && daysToGame <= 3 && (days === null || days > FRESH_DAYS)) {
@@ -3639,7 +3658,7 @@ function SchedulerRequests({ requests, fields, games, practices, upRequests, upP
                         <span style={{ fontSize:12, color:C.muted }}>via {r.coachName}</span>
                       </div>
                       <div style={{ fontSize:13, color:C.sub, marginTop:6 }}>
-                        {r.fieldName} · {d.toLocaleDateString("en-US",{weekday:"long",month:"long",day:"numeric"})} · {r.startTime}–{r.endTime}
+                        {r.fieldName} · {d.toLocaleDateString("en-US",{weekday:"long",month:"long",day:"numeric"})} · {fmtRange(r.startTime, r.endTime)}
                       </div>
                       {r.notes && <div style={{ fontSize:12, color:C.muted, marginTop:4, fontStyle:"italic" }}>"{r.notes}"</div>}
                       {r.schedulerNote && (
