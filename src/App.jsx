@@ -692,9 +692,10 @@ function AdminDashboard(props) {
    TEAMS MANAGER
 ═══════════════════════════════════════════════════════════ */
 function TeamsManager({ teams, upTeams, activeLeagueId, activeLeague }) {
-  const [modal,  setModal]  = useState(null);
-  const [filter, setFilter] = useState("All");
-  const [search, setSearch] = useState("");
+  const [modal,   setModal]   = useState(null);
+  const [filter,  setFilter]  = useState("All");
+  const [search,  setSearch]  = useState("");
+  const [confirm, setConfirm] = useState(null);
 
   const leagueAGs = activeLeague?.ageGroups || AGE_GROUPS;
   const fmtMap    = getFormatMap(activeLeague);
@@ -711,9 +712,15 @@ function TeamsManager({ teams, upTeams, activeLeagueId, activeLeague }) {
     setModal(null);
   };
 
-  const handleDelete = async (id) => {
-    if (window.confirm("Delete this team? Their scheduled games will remain."))
-      await upTeams(teams.filter(t => t.id !== id));
+  const handleDelete = (team) => {
+    setConfirm({
+      title: "Delete Team",
+      detail: team.name,
+      sub: team.coachName ? `Coach ${team.coachName}` : null,
+      message: "Their scheduled games will remain on the schedule. This can't be undone.",
+      confirmLabel: "Yes, delete team",
+      onConfirm: () => upTeams(teams.filter(t => t.id !== team.id)),
+    });
   };
 
   return (
@@ -757,7 +764,7 @@ function TeamsManager({ teams, upTeams, activeLeagueId, activeLeague }) {
                     </div>
                     <div style={{ display:"flex", gap:4 }}>
                       <IconBtn onClick={() => setModal(team)} title="Edit" icon="ti-pencil" />
-                      <IconBtn onClick={() => handleDelete(team.id)} title="Delete" icon="ti-trash" danger />
+                      <IconBtn onClick={() => handleDelete(team)} title="Delete" icon="ti-trash" danger />
                     </div>
                   </div>
                   <div style={{ marginTop:12, paddingTop:12, borderTop:`1px solid ${C.border}`,
@@ -783,6 +790,8 @@ function TeamsManager({ teams, upTeams, activeLeagueId, activeLeague }) {
           <TeamForm initial={modal} ageGroups={leagueAGs} onSave={handleSave} onClose={() => setModal(null)} />
         </Modal>
       )}
+
+      <ConfirmModal confirm={confirm} onClose={() => setConfirm(null)} />
     </div>
   );
 }
@@ -879,14 +888,25 @@ function FieldsManager({ fields, blocked, games, practices = [], upFields, upBlo
   const [viewDate,  setViewDate] = useState(new Date().toISOString().split("T")[0]);
   const [expanded,  setExpanded] = useState(null);  // field id whose tile is expanded
   const [importing, setImporting] = useState(false);
+  const [confirm,   setConfirm]  = useState(null);
   const importRef = React.useRef();
 
   const handleSave = async (f) => {
     await upFields(f.id ? fields.map(x => x.id===f.id ? f : x) : [...fields, {...f, id:uid()}]);
     setModal(null);
   };
-  const handleDelete = async (id) => {
-    if (window.confirm("Delete this field?")) await upFields(fields.filter(f => f.id!==id));
+  const handleDelete = (field) => {
+    const fieldBlocks = blocked.filter(b => b.fieldId===field.id).length;
+    setConfirm({
+      title: "Delete Field",
+      detail: field.name,
+      sub: field.location || null,
+      message: fieldBlocks
+        ? `This field has ${fieldBlocks} schedule ${fieldBlocks===1?"entry":"entries"} that will also be removed. This can't be undone.`
+        : "This can't be undone.",
+      confirmLabel: "Yes, delete field",
+      onConfirm: () => upFields(fields.filter(f => f.id!==field.id)),
+    });
   };
   const handleBlock = async () => {
     if (!blockV.date) return;
@@ -1118,7 +1138,7 @@ function FieldsManager({ fields, blocked, games, practices = [], upFields, upBlo
                       ＋ Block Time
                     </button>
                     <IconBtn onClick={() => setModal(field)} title="Edit" icon="ti-pencil" />
-                    <IconBtn onClick={() => handleDelete(field.id)} title="Delete" icon="ti-trash" danger />
+                    <IconBtn onClick={() => handleDelete(field)} title="Delete" icon="ti-trash" danger />
                   </div>
                 </div>
               )}
@@ -1175,6 +1195,8 @@ function FieldsManager({ fields, blocked, games, practices = [], upFields, upBlo
           </div>
         </Modal>
       )}
+
+      <ConfirmModal confirm={confirm} onClose={() => setConfirm(null)} />
     </div>
   );
 }
@@ -1256,6 +1278,7 @@ function ScheduleViewer({ games, practices = [], blocked = [], fields = [], upGa
   const [filterType,   setFilterType]   = useState("all");
   const [filterAG,     setFilterAG]     = useState("All");
   const [search,       setSearch]       = useState("");
+  const [confirm,      setConfirm]      = useState(null);
 
   // ── Normalise all sources into one array ─────────────────
   const importedBlocked = blocked.filter(b => b.eventType === "game" || b.eventType === "practice");
@@ -1304,9 +1327,27 @@ function ScheduleViewer({ games, practices = [], blocked = [], fields = [], upGa
   };
 
   // ── Delete helpers ────────────────────────────────────────
-  const delGame     = async id => { if(window.confirm("Remove game?"))     await upGames(games.filter(g=>g.id!==id)); };
-  const delPractice = async id => { if(window.confirm("Remove practice?")) await upPractices(practices.filter(p=>p.id!==id)); };
-  const delImported = async id => { if(window.confirm("Remove entry?"))    await upBlocked(blocked.filter(b=>b.id!==id)); };
+  // One entry point for any list row; figures out type and confirms.
+  const removeEvent = (x) => {
+    const isImp  = x._source === "imported";
+    const isGame = x._type === "game";
+    const label  = isGame
+      ? `${x.homeTeamName||"Game"}${x.awayTeamName?` vs ${x.awayTeamName}`:""}`
+      : isImp ? (x.reason || "Imported entry")
+      : `${x.teamName||"Practice"} practice`;
+    const when = `${fmtDate(x.date)}${x.time?` · ${fmtTime(x.time)}`:""}`;
+    setConfirm({
+      title: isGame ? "Remove Game" : x._type==="practice" ? "Remove Practice" : "Remove Entry",
+      detail: label,
+      sub: when,
+      message: "This removes it from the schedule. This can't be undone.",
+      confirmLabel: "Yes, remove",
+      onConfirm: () =>
+        isImp      ? upBlocked(blocked.filter(b=>b.id!==x.id))
+        : isGame   ? upGames(games.filter(g=>g.id!==x.id))
+        :            upPractices(practices.filter(p=>p.id!==x.id)),
+    });
+  };
 
   // ── Export ────────────────────────────────────────────────
   const exportCSV = () => {
@@ -1383,7 +1424,7 @@ function ScheduleViewer({ games, practices = [], blocked = [], fields = [], upGa
                           {x.time?fmtTime(x.time):"—"}{x.endTime?`–${fmtTime(x.endTime)}`:""} · {x.fieldName||"—"}
                         </div>
                       </div>
-                      <button onClick={() => isImp?delImported(x.id):isGame?delGame(x.id):delPractice(x.id)}
+                      <button onClick={() => removeEvent(x)}
                         style={{ background:"none", border:"none", cursor:"pointer",
                           color:C.muted, fontSize:14, marginLeft:8, flexShrink:0 }}>✕</button>
                     </div>
@@ -1630,7 +1671,7 @@ function ScheduleViewer({ games, practices = [], blocked = [], fields = [], upGa
                                   <td style={{ padding:"10px 14px", fontSize:13, color:C.muted }}>{x.fieldName||"—"}</td>
                                   <td style={{ padding:"10px 14px", width:40, textAlign:"right" }}>
                                     <span className="sched-del">
-                                      <IconBtn onClick={() => isImp?delImported(x.id):isGame?delGame(x.id):delPractice(x.id)}
+                                      <IconBtn onClick={() => removeEvent(x)}
                                         title="Remove" icon="ti-trash" danger />
                                     </span>
                                   </td>
@@ -1647,6 +1688,8 @@ function ScheduleViewer({ games, practices = [], blocked = [], fields = [], upGa
           }
         </div>
       )}
+
+      <ConfirmModal confirm={confirm} onClose={() => setConfirm(null)} />
     </div>
   );
 }
@@ -2197,14 +2240,22 @@ function FieldCalendarView({ fields, blocked, games, practices = [] }) {
 function PracticesAdmin({ practices, teams, fields, upPractices }) {
   const [filterAG, setFilterAG] = useState("All");
   const [search,   setSearch]   = useState("");
+  const [confirm,  setConfirm]  = useState(null);
 
   const filtered = practices
     .filter(p => filterAG==="All" || p.ageGroup===filterAG)
     .filter(p => !search || p.teamName.toLowerCase().includes(search.toLowerCase()))
     .sort((a,b) => a.date!==b.date ? a.date.localeCompare(b.date) : a.time.localeCompare(b.time));
 
-  const del = async id => {
-    if (window.confirm("Remove this practice?")) await upPractices(practices.filter(p => p.id!==id));
+  const del = (p) => {
+    setConfirm({
+      title: "Remove Practice",
+      detail: `${p.teamName||"Practice"}`,
+      sub: `${fmtDate(p.date)}${p.time?` · ${fmtTime(p.time)}`:""}`,
+      message: "This removes the practice from the schedule. This can't be undone.",
+      confirmLabel: "Yes, remove practice",
+      onConfirm: () => upPractices(practices.filter(x => x.id!==p.id)),
+    });
   };
 
   return (
@@ -2249,7 +2300,7 @@ function PracticesAdmin({ practices, teams, fields, upPractices }) {
                       <td style={{ padding:"10px 14px", fontSize:12, color:C.muted, maxWidth:160,
                         overflow:"hidden", textOverflow:"ellipsis", whiteSpace:"nowrap" }}>{p.notes||"—"}</td>
                       <td style={{ padding:"10px 14px" }}>
-                        <IconBtn onClick={() => del(p.id)} title="Remove" icon="ti-trash" danger />
+                        <IconBtn onClick={() => del(p)} title="Remove" icon="ti-trash" danger />
                       </td>
                     </tr>
                   );
@@ -2259,6 +2310,8 @@ function PracticesAdmin({ practices, teams, fields, upPractices }) {
           </div>
         )
       }
+
+      <ConfirmModal confirm={confirm} onClose={() => setConfirm(null)} />
     </div>
   );
 }
@@ -2268,7 +2321,8 @@ function PracticesAdmin({ practices, teams, fields, upPractices }) {
 ═══════════════════════════════════════════════════════════ */
 function PracticesCoach({ user, team, practices, allPractices, fields, blocked, games,
                           upPractices, requests, upRequests }) {
-  const [modal, setModal] = useState(null);
+  const [modal,   setModal]   = useState(null);
+  const [confirm, setConfirm] = useState(null);
 
   const myRequests = requests
     .filter(r => r.teamId === user.teamId)
@@ -2311,14 +2365,26 @@ function PracticesCoach({ user, team, practices, allPractices, fields, blocked, 
     setModal(null);
   };
 
-  const cancelRequest = async (id) => {
-    if (window.confirm("Cancel this field request?"))
-      await upRequests(requests.filter(r => r.id !== id));
+  const cancelRequest = (r) => {
+    setConfirm({
+      title: "Cancel Request",
+      detail: r.fieldName || "Field request",
+      sub: `${fmtDate(r.date)}${r.startTime?` · ${fmtRange(r.startTime, r.endTime)}`:""}`,
+      message: "This withdraws your field request. This can't be undone.",
+      confirmLabel: "Yes, cancel request",
+      onConfirm: () => upRequests(requests.filter(x => x.id !== r.id)),
+    });
   };
 
-  const delPractice = async id => {
-    if (window.confirm("Delete this practice?"))
-      await upPractices(allPractices.filter(p => p.id !== id));
+  const delPractice = (p) => {
+    setConfirm({
+      title: "Delete Practice",
+      detail: p.fieldName || "Practice",
+      sub: `${fmtDate(p.date)}${p.time?` · ${fmtTime(p.time)}`:""}`,
+      message: "This removes the confirmed practice. This can't be undone.",
+      confirmLabel: "Yes, delete practice",
+      onConfirm: () => upPractices(allPractices.filter(x => x.id !== p.id)),
+    });
   };
 
   return (
@@ -2333,7 +2399,7 @@ function PracticesCoach({ user, team, practices, allPractices, fields, blocked, 
           <SectionLabel style={{ marginBottom:10 }}>AWAITING APPROVAL</SectionLabel>
           <div style={{ display:"flex", flexDirection:"column", gap:10, marginTop:10 }}>
             {pending.map(r => (
-              <RequestStatusCard key={r.id} req={r} onCancel={() => cancelRequest(r.id)} />
+              <RequestStatusCard key={r.id} req={r} onCancel={() => cancelRequest(r)} />
             ))}
           </div>
         </div>
@@ -2345,7 +2411,7 @@ function PracticesCoach({ user, team, practices, allPractices, fields, blocked, 
           <SectionLabel style={{ marginBottom:10 }}>CONFIRMED PRACTICES</SectionLabel>
           <div style={{ display:"flex", flexDirection:"column", gap:10, marginTop:10 }}>
             {upcoming.map(p => (
-              <PracticeCard key={p.id} practice={p} onDelete={() => delPractice(p.id)} />
+              <PracticeCard key={p.id} practice={p} onDelete={() => delPractice(p)} />
             ))}
           </div>
         </div>
@@ -2393,6 +2459,8 @@ function PracticesCoach({ user, team, practices, allPractices, fields, blocked, 
             teamId={user.teamId} onSave={handleSubmit} onClose={() => setModal(null)} />
         </Modal>
       )}
+
+      <ConfirmModal confirm={confirm} onClose={() => setConfirm(null)} />
     </div>
   );
 }
@@ -2541,7 +2609,8 @@ function PracticeForm({ initial, fields, blocked, games, allPractices, teamId, o
    LEAGUES MANAGER
 ═══════════════════════════════════════════════════════════ */
 function LeaguesManager({ leagues, upLeagues, teams, games, practices }) {
-  const [modal, setModal] = useState(null);
+  const [modal,   setModal]   = useState(null);
+  const [confirm, setConfirm] = useState(null);
 
   const handleSave = async (lg) => {
     await upLeagues(lg.id
@@ -2550,14 +2619,24 @@ function LeaguesManager({ leagues, upLeagues, teams, games, practices }) {
     setModal(null);
   };
 
-  const handleDelete = async (id) => {
-    if (teams.some(t => t.leagueId===id)) {
+  const handleDelete = (lg) => {
+    if (teams.some(t => t.leagueId===lg.id)) {
       alert("Remove all teams from this league before deleting it.");
       return;
     }
-    if (window.confirm("Delete this league and all its games/practices?")) {
-      await upLeagues(leagues.filter(l => l.id!==id));
-    }
+    const g = games.filter(x => x.leagueId===lg.id).length;
+    const p = practices.filter(x => x.leagueId===lg.id).length;
+    const counts = [g && `${g} game${g!==1?"s":""}`, p && `${p} practice${p!==1?"s":""}`].filter(Boolean);
+    setConfirm({
+      title: "Delete League",
+      detail: lg.name,
+      sub: lg.sport==="futsal" ? "Futsal" : "Outdoor",
+      message: counts.length
+        ? `This also removes ${counts.join(" and ")} in this league. This can't be undone.`
+        : "This can't be undone.",
+      confirmLabel: "Yes, delete league",
+      onConfirm: () => upLeagues(leagues.filter(l => l.id!==lg.id)),
+    });
   };
 
   return (
@@ -2585,7 +2664,7 @@ function LeaguesManager({ leagues, upLeagues, teams, games, practices }) {
                   </div>
                   <div style={{ display:"flex", gap:6 }}>
                     <IconBtn onClick={() => setModal(lg)} title="Edit" icon="ti-pencil" />
-                    {leagues.length > 1 && <IconBtn onClick={() => handleDelete(lg.id)} title="Delete" icon="ti-trash" danger />}
+                    {leagues.length > 1 && <IconBtn onClick={() => handleDelete(lg)} title="Delete" icon="ti-trash" danger />}
                   </div>
                 </div>
               </div>
@@ -2615,6 +2694,8 @@ function LeaguesManager({ leagues, upLeagues, teams, games, practices }) {
           <LeagueForm initial={modal} onSave={handleSave} onClose={() => setModal(null)} />
         </Modal>
       )}
+
+      <ConfirmModal confirm={confirm} onClose={() => setConfirm(null)} />
     </div>
   );
 }
@@ -3854,6 +3935,46 @@ function Modal({ title, onClose, children }) {
         {children}
       </div>
     </div>
+  );
+}
+
+/* Reusable confirmation dialog. Pass `confirm` (a {title, message, detail, onConfirm}
+   object) and `setConfirm` to close it. onConfirm may be async; the button shows a
+   working state until it resolves. */
+function ConfirmModal({ confirm, onClose }) {
+  const [working, setWorking] = useState(false);
+  if (!confirm) return null;
+
+  const run = async () => {
+    setWorking(true);
+    try { await confirm.onConfirm(); }
+    finally { setWorking(false); onClose(); }
+  };
+
+  return (
+    <Modal title={confirm.title || "Confirm"} onClose={() => !working && onClose()}>
+      <div style={{ display:"flex", flexDirection:"column", gap:18 }}>
+        {confirm.detail && (
+          <div style={{ padding:"14px 16px", background:C.bg, borderRadius:10,
+            border:`1px solid ${C.border}` }}>
+            <div style={{ fontWeight:700, fontSize:15, color:C.text }}>{confirm.detail}</div>
+            {confirm.sub && <div style={{ fontSize:13, color:C.muted, marginTop:3 }}>{confirm.sub}</div>}
+          </div>
+        )}
+        <p style={{ fontSize:14, color:C.sub, lineHeight:1.6, margin:0 }}>
+          {confirm.message}
+        </p>
+        <div style={{ display:"flex", gap:10 }}>
+          <button onClick={run} disabled={working} style={{
+            flex:1, padding:"10px", background:C.danger, color:C.white, border:"none",
+            borderRadius:8, fontSize:14, fontWeight:700, fontFamily:"DM Sans,sans-serif",
+            cursor:working ? "not-allowed" : "pointer", opacity:working ? 0.6 : 1 }}>
+            {working ? "Working…" : (confirm.confirmLabel || "Yes, remove")}
+          </button>
+          <Btn onClick={() => onClose()} outline disabled={working}>Cancel</Btn>
+        </div>
+      </div>
+    </Modal>
   );
 }
 
