@@ -586,6 +586,7 @@ function AdminDashboard(props) {
     { id:"teams",     icon:"ti-users", label:"Teams" },
     { id:"fields",    icon:"ti-map-pin", label:"Fields" },
     { id:"schedule",  icon:"ti-calendar", label:"Schedule" },
+    { id:"refview",   icon:"ti-whistle",  label:"Referee View" },
     { id:"generator", icon:"ti-bolt", label:"Generator" },
     { id:"practices", icon:"ti-clipboard-list", label:"Practices" },
     { id:"requests",  icon:"ti-inbox", label:"Field Requests" },
@@ -681,6 +682,7 @@ function AdminDashboard(props) {
         {tab==="teams"     && <TeamsManager    {...adminProps} />}
         {tab==="fields"    && <FieldsManager   {...adminProps} />}
         {tab==="schedule"  && <ScheduleViewer  {...adminProps} />}
+        {tab==="refview"   && <RefereeSchedule games={games} blocked={blocked} fields={fields} />}
         {tab==="generator" && <ScheduleGenerator {...adminProps} onDone={() => setTab("schedule")} />}
         {tab==="practices" && <PracticesAdmin  {...adminProps} />}
         {tab==="requests"  && <RequestsAdmin   {...adminProps} />}
@@ -3203,10 +3205,70 @@ function chip(on) {
   };
 }
 function RefereeDashboard({ user, games, blocked, fields, teams, leagues, onLogout }) {
+  return (
+    <div style={{ display:"flex", height:"100vh", fontFamily:"DM Sans,sans-serif", background:C.bg }}>
+      <GFont />
+      <style>{`@media print {
+        .no-print { display:none !important; }
+        .print-area { padding:0 !important; }
+        body, .print-root { background:#fff !important; }
+      }`}</style>
+
+      {/* Sidebar */}
+      <div className="no-print" style={{ width:220, background:C.navy, display:"flex", flexDirection:"column",
+        flexShrink:0, boxShadow:"4px 0 20px rgba(0,0,0,0.2)" }}>
+        <div style={{ padding:"22px 18px 18px", borderBottom:"1px solid rgba(255,255,255,0.07)" }}>
+          <div style={{ display:"flex", alignItems:"center", gap:10 }}>
+            <div style={{ width:38, height:38, borderRadius:"50%", background:C.red,
+              display:"flex", alignItems:"center", justifyContent:"center" }}>
+              <Icon name="whistle" size={18} color="#fff" />
+            </div>
+            <div>
+              <div style={{ fontFamily:"Oswald,sans-serif", color:C.white, fontWeight:600, fontSize:13 }}>
+                CARDINAL SC
+              </div>
+              <div style={{ color:C.gold, fontSize:11, fontWeight:600, letterSpacing:1 }}>
+                REFEREE ASSIGNER
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div style={{ flex:1, padding:"18px 16px" }}>
+          <div style={{ fontSize:13, color:"rgba(255,255,255,0.6)", lineHeight:1.7 }}>
+            This is a live view of the game schedule. Any changes the league makes appear here automatically — no need to wait for an email.
+          </div>
+        </div>
+
+        <div style={{ padding:"14px 14px", borderTop:"1px solid rgba(255,255,255,0.07)",
+          borderBottom:"1px solid rgba(255,255,255,0.07)" }}>
+          <div style={{ fontSize:11, color:"rgba(255,255,255,0.3)", letterSpacing:0.6, marginBottom:6 }}>SIGNED IN AS</div>
+          <div style={{ color:C.white, fontWeight:600, fontSize:13 }}>{user.name}</div>
+        </div>
+
+        <div style={{ padding:"12px 10px" }}>
+          <button onClick={onLogout} style={{ width:"100%", padding:"9px",
+            background:"rgba(255,255,255,0.06)", color:"rgba(255,255,255,0.5)",
+            border:"none", borderRadius:8, fontSize:13, cursor:"pointer" }}>← Sign Out</button>
+        </div>
+      </div>
+
+      {/* Main content */}
+      <div className="print-area" style={{ flex:1, overflow:"auto", padding:28 }}>
+        <RefereeSchedule games={games} blocked={blocked} fields={fields} />
+      </div>
+    </div>
+  );
+}
+
+/* Shared read-only game schedule. Used by the Referee dashboard AND
+   shown to admins as a "Referee View" tab so they can preview/print
+   exactly what the assigner sees. */
+function RefereeSchedule({ games, blocked, fields }) {
   const today = new Date().toISOString().split("T")[0];
   const [filterAG,    setFilterAG]    = useState("All");
   const [filterField, setFilterField] = useState("All");
-  const [fromDate,    setFromDate]     = useState(today);
+  const [fromDate,    setFromDate]    = useState(today);
   const [search,      setSearch]      = useState("");
 
   // Games come from two places: app-generated games + imported "game" blocked rows.
@@ -3263,137 +3325,88 @@ function RefereeDashboard({ user, games, blocked, fields, teams, leagues, onLogo
   };
 
   return (
-    <div style={{ display:"flex", height:"100vh", fontFamily:"DM Sans,sans-serif", background:C.bg }}>
-      <GFont />
-      <style>{`@media print {
-        .no-print { display:none !important; }
-        .print-area { padding:0 !important; }
-        body, .print-root { background:#fff !important; }
-      }`}</style>
-
-      {/* Sidebar */}
-      <div className="no-print" style={{ width:220, background:C.navy, display:"flex", flexDirection:"column",
-        flexShrink:0, boxShadow:"4px 0 20px rgba(0,0,0,0.2)" }}>
-        <div style={{ padding:"22px 18px 18px", borderBottom:"1px solid rgba(255,255,255,0.07)" }}>
-          <div style={{ display:"flex", alignItems:"center", gap:10 }}>
-            <div style={{ width:38, height:38, borderRadius:"50%", background:C.red,
-              display:"flex", alignItems:"center", justifyContent:"center" }}>
-              <Icon name="whistle" size={18} color="#fff" />
-            </div>
-            <div>
-              <div style={{ fontFamily:"Oswald,sans-serif", color:C.white, fontWeight:600, fontSize:13 }}>
-                CARDINAL SC
-              </div>
-              <div style={{ color:C.gold, fontSize:11, fontWeight:600, letterSpacing:1 }}>
-                REFEREE ASSIGNER
-              </div>
-            </div>
+    <div>
+      <div style={{ display:"flex", justifyContent:"space-between", alignItems:"flex-start", marginBottom:6 }}>
+        <div>
+          <h1 style={{ fontFamily:"Oswald,sans-serif", fontSize:28, fontWeight:700, color:C.navy, margin:0 }}>
+            GAME SCHEDULE
+          </h1>
+          <div style={{ color:C.sub, fontSize:14, marginTop:2 }}>
+            {filtered.length} game{filtered.length!==1?"s":""} from {fmtDate(fromDate)} onward
           </div>
         </div>
-
-        <div style={{ flex:1, padding:"18px 16px" }}>
-          <div style={{ fontSize:13, color:"rgba(255,255,255,0.6)", lineHeight:1.7 }}>
-            This is a live view of the game schedule. Any changes the league makes appear here automatically — no need to wait for an email.
-          </div>
-        </div>
-
-        <div style={{ padding:"14px 14px", borderTop:"1px solid rgba(255,255,255,0.07)",
-          borderBottom:"1px solid rgba(255,255,255,0.07)" }}>
-          <div style={{ fontSize:11, color:"rgba(255,255,255,0.3)", letterSpacing:0.6, marginBottom:6 }}>SIGNED IN AS</div>
-          <div style={{ color:C.white, fontWeight:600, fontSize:13 }}>{user.name}</div>
-        </div>
-
-        <div style={{ padding:"12px 10px" }}>
-          <button onClick={onLogout} style={{ width:"100%", padding:"9px",
-            background:"rgba(255,255,255,0.06)", color:"rgba(255,255,255,0.5)",
-            border:"none", borderRadius:8, fontSize:13, cursor:"pointer" }}>← Sign Out</button>
+        <div className="no-print" style={{ display:"flex", gap:8 }}>
+          <Btn onClick={() => window.print()} outline>
+            <span style={{ display:"inline-flex", alignItems:"center", gap:6 }}>
+              <Icon name="printer" size={15} color={C.red} /> Print / PDF
+            </span>
+          </Btn>
+          <Btn onClick={exportCSV} outline>Export CSV</Btn>
         </div>
       </div>
 
-      {/* Main content */}
-      <div className="print-area" style={{ flex:1, overflow:"auto", padding:28 }}>
-        <div style={{ display:"flex", justifyContent:"space-between", alignItems:"flex-start", marginBottom:6 }}>
-          <div>
-            <h1 style={{ fontFamily:"Oswald,sans-serif", fontSize:28, fontWeight:700, color:C.navy, margin:0 }}>
-              GAME SCHEDULE
-            </h1>
-            <div style={{ color:C.sub, fontSize:14, marginTop:2 }}>
-              {filtered.length} game{filtered.length!==1?"s":""} from {fmtDate(fromDate)} onward
-            </div>
-          </div>
-          <div className="no-print" style={{ display:"flex", gap:8 }}>
-            <Btn onClick={() => window.print()} outline>
-              <span style={{ display:"inline-flex", alignItems:"center", gap:6 }}>
-                <Icon name="printer" size={15} color={C.red} /> Print / PDF
-              </span>
-            </Btn>
-            <Btn onClick={exportCSV} outline>Export CSV</Btn>
-          </div>
-        </div>
+      {/* Filters */}
+      <div className="no-print" style={{ display:"flex", gap:8, flexWrap:"wrap", alignItems:"center",
+        margin:"18px 0", padding:"12px 14px", background:C.white, borderRadius:12, border:`1px solid ${C.border}` }}>
+        <span style={{ fontSize:12, fontWeight:700, color:C.muted }}>From:</span>
+        <input type="date" value={fromDate} onChange={e=>setFromDate(e.target.value)}
+          style={{ padding:"6px 10px", border:`1px solid ${C.border}`, borderRadius:8, fontSize:13,
+            fontFamily:"DM Sans,sans-serif", outline:"none" }} />
+        <div style={{ width:1, height:20, background:C.border, margin:"0 2px" }} />
+        <button onClick={() => setFilterAG("All")} style={chip(filterAG==="All")}>All ages</button>
+        {ageGroups.map(ag => (
+          <button key={ag} onClick={() => setFilterAG(ag)} style={chip(filterAG===ag)}>{ag}</button>
+        ))}
+        <select value={filterField} onChange={e=>setFilterField(e.target.value)}
+          style={{ marginLeft:4, padding:"6px 10px", border:`1px solid ${C.border}`, borderRadius:8,
+            fontSize:13, fontFamily:"DM Sans,sans-serif", outline:"none", background:C.white }}>
+          <option value="All">All fields</option>
+          {fields.map(f => <option key={f.id} value={f.id}>{f.name}</option>)}
+        </select>
+        <input placeholder="Search teams…" value={search} onChange={e=>setSearch(e.target.value)}
+          style={{ marginLeft:"auto", padding:"6px 12px", border:`1px solid ${C.border}`, borderRadius:20,
+            fontSize:13, outline:"none", width:170, fontFamily:"DM Sans,sans-serif" }} />
+      </div>
 
-        {/* Filters */}
-        <div className="no-print" style={{ display:"flex", gap:8, flexWrap:"wrap", alignItems:"center",
-          margin:"18px 0", padding:"12px 14px", background:C.white, borderRadius:12, border:`1px solid ${C.border}` }}>
-          <span style={{ fontSize:12, fontWeight:700, color:C.muted }}>From:</span>
-          <input type="date" value={fromDate} onChange={e=>setFromDate(e.target.value)}
-            style={{ padding:"6px 10px", border:`1px solid ${C.border}`, borderRadius:8, fontSize:13,
-              fontFamily:"DM Sans,sans-serif", outline:"none" }} />
-          <div style={{ width:1, height:20, background:C.border, margin:"0 2px" }} />
-          <button onClick={() => setFilterAG("All")} style={chip(filterAG==="All")}>All ages</button>
-          {ageGroups.map(ag => (
-            <button key={ag} onClick={() => setFilterAG(ag)} style={chip(filterAG===ag)}>{ag}</button>
+      {/* Grouped game list */}
+      {groups.length === 0 ? (
+        <EmptyState icon="ti-calendar" msg="No games match your filters." />
+      ) : (
+        <div style={{ background:C.white, borderRadius:12, border:`1px solid ${C.border}`, overflow:"hidden" }}>
+          {groups.map(grp => (
+            <div key={grp.date}>
+              <div style={{ padding:"9px 18px", background:C.bg, borderTop:`1px solid ${C.border}`,
+                borderBottom:`1px solid ${C.border}`, fontSize:11, fontWeight:700, color:C.muted, letterSpacing:0.8 }}>
+                {fmtDate(grp.date).toUpperCase()} · {grp.items.length} GAME{grp.items.length!==1?"S":""}
+              </div>
+              <table style={{ width:"100%", borderCollapse:"collapse" }}>
+                <tbody>
+                  {grp.items.map((g, i) => (
+                    <tr key={g.id} style={{ borderBottom:`1px solid ${C.border}`,
+                      background: i%2===0 ? C.white : "#FAFBFC" }}>
+                      <td style={{ padding:"10px 14px 10px 18px", fontSize:13, fontWeight:600, color:C.text,
+                        whiteSpace:"nowrap", width:150 }}>
+                        {fmtTime(g.time)}{g.endTime ? `–${fmtTime(g.endTime)}` : ""}
+                      </td>
+                      <td style={{ padding:"10px 14px", width:60 }}>
+                        {g.ageGroup && <span style={{ fontSize:11, padding:"2px 8px", borderRadius:10,
+                          background:C.red, color:C.white, fontWeight:700 }}>{g.ageGroup}</span>}
+                      </td>
+                      <td style={{ padding:"10px 14px", fontSize:13, color:C.text }}>
+                        <span style={{ fontWeight:600 }}>{g.homeTeamName}</span>
+                        <span style={{ color:C.muted }}> vs </span>
+                        <span style={{ color:C.sub }}>{g.awayTeamName}</span>
+                      </td>
+                      <td style={{ padding:"10px 18px 10px 14px", fontSize:13, color:C.muted,
+                        textAlign:"right", whiteSpace:"nowrap" }}>{g.fieldName||"—"}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           ))}
-          <select value={filterField} onChange={e=>setFilterField(e.target.value)}
-            style={{ marginLeft:4, padding:"6px 10px", border:`1px solid ${C.border}`, borderRadius:8,
-              fontSize:13, fontFamily:"DM Sans,sans-serif", outline:"none", background:C.white }}>
-            <option value="All">All fields</option>
-            {fields.map(f => <option key={f.id} value={f.id}>{f.name}</option>)}
-          </select>
-          <input placeholder="Search teams…" value={search} onChange={e=>setSearch(e.target.value)}
-            style={{ marginLeft:"auto", padding:"6px 12px", border:`1px solid ${C.border}`, borderRadius:20,
-              fontSize:13, outline:"none", width:170, fontFamily:"DM Sans,sans-serif" }} />
         </div>
-
-        {/* Grouped game list */}
-        {groups.length === 0 ? (
-          <EmptyState icon="ti-calendar" msg="No games match your filters." />
-        ) : (
-          <div style={{ background:C.white, borderRadius:12, border:`1px solid ${C.border}`, overflow:"hidden" }}>
-            {groups.map(grp => (
-              <div key={grp.date}>
-                <div style={{ padding:"9px 18px", background:C.bg, borderTop:`1px solid ${C.border}`,
-                  borderBottom:`1px solid ${C.border}`, fontSize:11, fontWeight:700, color:C.muted, letterSpacing:0.8 }}>
-                  {fmtDate(grp.date).toUpperCase()} · {grp.items.length} GAME{grp.items.length!==1?"S":""}
-                </div>
-                <table style={{ width:"100%", borderCollapse:"collapse" }}>
-                  <tbody>
-                    {grp.items.map((g, i) => (
-                      <tr key={g.id} style={{ borderBottom:`1px solid ${C.border}`,
-                        background: i%2===0 ? C.white : "#FAFBFC" }}>
-                        <td style={{ padding:"10px 14px 10px 18px", fontSize:13, fontWeight:600, color:C.text,
-                          whiteSpace:"nowrap", width:150 }}>
-                          {fmtTime(g.time)}{g.endTime ? `–${fmtTime(g.endTime)}` : ""}
-                        </td>
-                        <td style={{ padding:"10px 14px", width:60 }}>
-                          {g.ageGroup && <span style={{ fontSize:11, padding:"2px 8px", borderRadius:10,
-                            background:C.red, color:C.white, fontWeight:700 }}>{g.ageGroup}</span>}
-                        </td>
-                        <td style={{ padding:"10px 14px", fontSize:13, color:C.text }}>
-                          <span style={{ fontWeight:600 }}>{g.homeTeamName}</span>
-                          <span style={{ color:C.muted }}> vs </span>
-                          <span style={{ color:C.sub }}>{g.awayTeamName}</span>
-                        </td>
-                        <td style={{ padding:"10px 18px 10px 14px", fontSize:13, color:C.muted,
-                          textAlign:"right", whiteSpace:"nowrap" }}>{g.fieldName||"—"}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
+      )}
     </div>
   );
 }
