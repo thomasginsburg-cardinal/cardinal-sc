@@ -35,8 +35,8 @@ const mapUser = {
   fromRow: r => ({ id:r.id, name:r.name, role:r.role, pin:r.pin, email:r.email??"" }),
 };
 const mapTeam = {
-  toRow:   t => ({ id:t.id, name:t.name, age_group:t.ageGroup, coach_name:t.coachName, coach_email:t.coachEmail??null, pin:t.pin, league_id:t.leagueId }),
-  fromRow: r => ({ id:r.id, name:r.name, ageGroup:r.age_group, coachName:r.coach_name, coachEmail:r.coach_email??"", pin:r.pin, leagueId:r.league_id }),
+  toRow:   t => ({ id:t.id, name:t.name, age_group:t.ageGroup, coach_name:t.coachName, coach_email:t.coachEmail??null, pin:t.pin, league_id:t.leagueId, crossbar_code:t.crossbarCode??null }),
+  fromRow: r => ({ id:r.id, name:r.name, ageGroup:r.age_group, coachName:r.coach_name, coachEmail:r.coach_email??"", pin:r.pin, leagueId:r.league_id, crossbarCode:r.crossbar_code??"" }),
 };
 const mapLining = {
   toRow:   l => ({ id:l.id, field_id:l.fieldId, lined_at:l.linedAt, lined_by:l.linedBy??null }),
@@ -65,8 +65,8 @@ const mapRequest = {
   }),
 };
 const mapField = {
-  toRow:   f => ({ id:f.id, name:f.name, location:f.location, address:f.address??null, types:f.types??[], is_gym:f.isGym??false, practice_capacity:f.practiceCapacity??2 }),
-  fromRow: r => ({ id:r.id, name:r.name, location:r.location, address:r.address??"", types:r.types??[], isGym:r.is_gym??false, practiceCapacity:r.practice_capacity??2 }),
+  toRow:   f => ({ id:f.id, name:f.name, location:f.location, address:f.address??null, types:f.types??[], is_gym:f.isGym??false, practice_capacity:f.practiceCapacity??2, crossbar_facility:f.crossbarFacility??null, crossbar_space:f.crossbarSpace??null }),
+  fromRow: r => ({ id:r.id, name:r.name, location:r.location, address:r.address??"", types:r.types??[], isGym:r.is_gym??false, practiceCapacity:r.practice_capacity??2, crossbarFacility:r.crossbar_facility??"", crossbarSpace:r.crossbar_space??"" }),
 };
 const mapGame = {
   toRow: g => ({
@@ -507,8 +507,6 @@ function LoginScreen({ users, teams, onLogin }) {
           <div style={{ margin:"0 auto 16px", display:"flex", justifyContent:"center" }}>
             <Logo size={96} />
           </div>
-          <div style={{ fontFamily:"Oswald,sans-serif", fontSize:11, fontWeight:700,
-            letterSpacing:4, color:C.gold, marginBottom:6 }}>MENTOR, OHIO</div>
           <h1 style={{ fontFamily:"Oswald,sans-serif", fontSize:28, fontWeight:700,
             color:C.navy, margin:"0 0 6px", lineHeight:1 }}>CARDINAL SOCCER</h1>
           <p style={{ color:C.muted, fontSize:14, margin:0 }}>League Management System</p>
@@ -587,6 +585,7 @@ function AdminDashboard(props) {
     { id:"fields",    icon:"ti-map-pin", label:"Fields" },
     { id:"schedule",  icon:"ti-calendar", label:"Schedule" },
     { id:"refview",   icon:"ti-whistle",  label:"Referee View" },
+    { id:"crossbar",  icon:"ti-upload",   label:"Crossbar Export" },
     { id:"generator", icon:"ti-bolt", label:"Generator" },
     { id:"practices", icon:"ti-clipboard-list", label:"Practices" },
     { id:"requests",  icon:"ti-inbox", label:"Field Requests" },
@@ -681,6 +680,7 @@ function AdminDashboard(props) {
         {tab==="fields"    && <FieldsManager   {...adminProps} />}
         {tab==="schedule"  && <ScheduleViewer  {...adminProps} />}
         {tab==="refview"   && <RefereeSchedule games={leagueGames} blocked={blocked} fields={fields} />}
+        {tab==="crossbar"  && <CrossbarExport teams={teams} fields={fields} games={games} practices={practices} upTeams={props.upTeams} upFields={props.upFields} />}
         {tab==="generator" && <ScheduleGenerator {...adminProps} onDone={() => setTab("schedule")} />}
         {tab==="practices" && <PracticesAdmin  {...adminProps} />}
         {tab==="requests"  && <RequestsAdmin   {...adminProps} />}
@@ -3408,6 +3408,248 @@ function RefereeSchedule({ games = [], blocked = [], fields = [] }) {
   );
 }
 
+/* ═══════════════════════════════════════════════════════════
+   CROSSBAR EXPORT  (map teams/fields → Crossbar, export CSV)
+═══════════════════════════════════════════════════════════ */
+function CrossbarExport({ teams, fields, games, practices, upTeams, upFields }) {
+  const today = new Date().toISOString().split("T")[0];
+  const [tab,       setTab]       = useState("export"); // export | mapping
+  const [include,   setInclude]   = useState("games");  // games | practices | both
+  const [fromDate,  setFromDate]  = useState(today);
+  const [toDate,    setToDate]    = useState("");
+  const [filterAG,  setFilterAG]  = useState("All");
+  // local editable copies of mappings
+  const [teamMap,   setTeamMap]   = useState(() => Object.fromEntries(teams.map(t => [t.id, t.crossbarCode||""])));
+  const [fieldMap,  setFieldMap]  = useState(() =>
+    Object.fromEntries(fields.map(f => [f.id, { facility:f.crossbarFacility||"", space:f.crossbarSpace||"" }])));
+  const [savedMsg,  setSavedMsg]  = useState("");
+  const [saving,    setSaving]    = useState(false);
+
+  const ageGroups = [...new Set(teams.map(t => t.ageGroup).filter(Boolean))].sort();
+
+  // Build the event list to export
+  const events = [
+    ...(include!=="practices" ? games.map(g => ({ ...g, _kind:"game" })) : []),
+    ...(include!=="games" ? practices.map(p => ({ ...p, _kind:"practice" })) : []),
+  ]
+    .filter(e => e.date >= fromDate)
+    .filter(e => !toDate || e.date <= toDate)
+    .filter(e => filterAG==="All" || e.ageGroup===filterAG)
+    .sort((a,b) => a.date!==b.date ? a.date.localeCompare(b.date) : timeToMin(a.time)-timeToMin(b.time));
+
+  // Which teams/fields are referenced but unmapped?
+  const teamById  = Object.fromEntries(teams.map(t => [t.id, t]));
+  const fieldById = Object.fromEntries(fields.map(f => [f.id, f]));
+
+  const usedTeamIds  = new Set();
+  const usedFieldIds = new Set();
+  events.forEach(e => {
+    if (e.fieldId) usedFieldIds.add(e.fieldId);
+    if (e._kind==="game") { if (e.homeTeamId) usedTeamIds.add(e.homeTeamId); }
+    else if (e.teamId) usedTeamIds.add(e.teamId);
+  });
+
+  const unmappedTeams  = [...usedTeamIds].map(id => teamById[id]).filter(t => t && !(teamMap[t.id]||"").trim());
+  const unmappedFields = [...usedFieldIds].map(id => fieldById[id])
+    .filter(f => f && !((fieldMap[f.id]?.facility||"").trim()));
+
+  const ready = events.length > 0 && unmappedTeams.length===0 && unmappedFields.length===0;
+
+  const saveMappings = async () => {
+    setSaving(true);
+    const newTeams  = teams.map(t => ({ ...t, crossbarCode: teamMap[t.id]||"" }));
+    const newFields = fields.map(f => ({ ...f,
+      crossbarFacility: fieldMap[f.id]?.facility||"",
+      crossbarSpace:    fieldMap[f.id]?.space||"" }));
+    await upTeams(newTeams);
+    await upFields(newFields);
+    setSaving(false);
+    setSavedMsg("Mappings saved.");
+    setTimeout(() => setSavedMsg(""), 2500);
+  };
+
+  const exportCSV = () => {
+    const rows = [["Facility Name","Space Name","Date","Start Time","End Time","Team","Opponent"]];
+    events.forEach(e => {
+      const f = fieldById[e.fieldId];
+      const facility = fieldMap[e.fieldId]?.facility || "";
+      const space    = fieldMap[e.fieldId]?.space || "";
+      const dateFmt  = new Date(e.date+"T12:00:00").toLocaleDateString("en-US",
+        { month:"2-digit", day:"2-digit", year:"numeric" });
+      const start = fmtTime(e.time);
+      const end   = e.endTime ? fmtTime(e.endTime) : fmtTime(minToTime(timeToMin(e.time)+60));
+      if (e._kind==="game") {
+        rows.push([facility, space, dateFmt, start, end,
+          teamMap[e.homeTeamId]||"", e.awayTeamName||""]);
+      } else {
+        rows.push([facility, space, dateFmt, start, end,
+          teamMap[e.teamId]||"", ""]);
+      }
+    });
+    const csv = rows.map(r => r.map(c => `"${(c||"").replace(/"/g,'""')}"`).join(",")).join("\n");
+    const blob = new Blob([csv], { type:"text/csv" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url; a.download = `crossbar-schedule-${today}.csv`; a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  return (
+    <div>
+      <PageHeader title="Crossbar Export"
+        subtitle="Map your teams and fields to Crossbar, then export a bulk-upload CSV" />
+
+      {/* Sub-tabs */}
+      <div style={{ display:"flex", gap:8, marginBottom:20 }}>
+        <button onClick={() => setTab("export")}  style={chip(tab==="export")}>Export</button>
+        <button onClick={() => setTab("mapping")} style={chip(tab==="mapping")}>
+          Mapping{(unmappedTeams.length+unmappedFields.length)>0 ? ` · ${unmappedTeams.length+unmappedFields.length} to do` : ""}
+        </button>
+      </div>
+
+      {tab==="export" && (
+        <div style={{ display:"flex", flexDirection:"column", gap:16 }}>
+          {/* Selection */}
+          <div style={{ background:C.white, borderRadius:12, border:`1px solid ${C.border}`, padding:"16px 18px" }}>
+            <div style={{ display:"flex", gap:8, flexWrap:"wrap", alignItems:"center" }}>
+              <span style={{ fontSize:12, fontWeight:700, color:C.muted }}>Include:</span>
+              <button onClick={() => setInclude("games")}     style={chip(include==="games")}>Games only</button>
+              <button onClick={() => setInclude("practices")} style={chip(include==="practices")}>Practices only</button>
+              <button onClick={() => setInclude("both")}      style={chip(include==="both")}>Both</button>
+            </div>
+            <div style={{ display:"flex", gap:10, flexWrap:"wrap", alignItems:"center", marginTop:12 }}>
+              <span style={{ fontSize:12, fontWeight:700, color:C.muted }}>From:</span>
+              <input type="date" value={fromDate} onChange={e=>setFromDate(e.target.value)}
+                style={inp} />
+              <span style={{ fontSize:12, fontWeight:700, color:C.muted }}>To:</span>
+              <input type="date" value={toDate} onChange={e=>setToDate(e.target.value)} style={inp} />
+              <select value={filterAG} onChange={e=>setFilterAG(e.target.value)}
+                style={{ ...inp, background:C.white }}>
+                <option value="All">All ages</option>
+                {ageGroups.map(ag => <option key={ag} value={ag}>{ag}</option>)}
+              </select>
+            </div>
+          </div>
+
+          {/* Status / readiness */}
+          {!ready && (unmappedTeams.length>0 || unmappedFields.length>0) && (
+            <div style={{ background:"#FFF8F0", border:"1px solid #FED7AA", borderRadius:12, padding:"16px 18px" }}>
+              <div style={{ fontWeight:700, color:"#92400E", fontSize:14, marginBottom:8 }}>
+                Mapping needed before export
+              </div>
+              <p style={{ fontSize:13, color:"#92400E", margin:"0 0 10px", lineHeight:1.6 }}>
+                These items in your selection don't have a Crossbar code yet. Look up (or create) each one in
+                Crossbar, then add its code on the Mapping tab.
+              </p>
+              {unmappedTeams.length>0 && (
+                <div style={{ fontSize:13, color:"#7C2D12", marginBottom:6 }}>
+                  <strong>Teams:</strong> {unmappedTeams.map(t => t.name).join(", ")}
+                </div>
+              )}
+              {unmappedFields.length>0 && (
+                <div style={{ fontSize:13, color:"#7C2D12" }}>
+                  <strong>Fields:</strong> {unmappedFields.map(f => f.name).join(", ")}
+                </div>
+              )}
+              <button onClick={() => setTab("mapping")} style={{ marginTop:12, padding:"7px 14px",
+                background:"#92400E", color:"#fff", border:"none", borderRadius:8, fontSize:13,
+                fontWeight:600, cursor:"pointer", fontFamily:"DM Sans,sans-serif" }}>
+                Go to Mapping →
+              </button>
+            </div>
+          )}
+
+          {events.length===0 && (
+            <div style={{ background:C.white, borderRadius:12, border:`1px solid ${C.border}`, padding:"24px",
+              textAlign:"center", color:C.muted, fontSize:14 }}>
+              No events match your selection.
+            </div>
+          )}
+
+          {ready && (
+            <div style={{ background:"#F0FDF4", border:"1px solid #86EFAC", borderRadius:12,
+              padding:"18px", display:"flex", justifyContent:"space-between", alignItems:"center" }}>
+              <div>
+                <div style={{ fontWeight:700, fontSize:16, color:"#166534" }}>
+                  {events.length} event{events.length!==1?"s":""} ready to export
+                </div>
+                <div style={{ fontSize:13, color:"#166534", marginTop:2 }}>
+                  All teams and fields are mapped. CSV matches Crossbar's bulk-upload format.
+                </div>
+              </div>
+              <Btn onClick={exportCSV}>Download CSV</Btn>
+            </div>
+          )}
+        </div>
+      )}
+
+      {tab==="mapping" && (
+        <div style={{ display:"flex", flexDirection:"column", gap:18 }}>
+          <div style={{ background:"#EEF2FF", border:"1px solid #C7D2FE", borderRadius:10,
+            padding:"12px 16px", fontSize:13, color:"#3730A3", lineHeight:1.6 }}>
+            Enter the matching <strong>Crossbar Team Code</strong> (from Program → Season → Teams) and
+            <strong> Facility / Space name</strong> (exactly as entered under Site → Facilities in Crossbar).
+            These save to the database and persist across seasons.
+          </div>
+
+          {/* Teams mapping */}
+          <div style={{ background:C.white, borderRadius:12, border:`1px solid ${C.border}`, overflow:"hidden" }}>
+            <div style={{ padding:"10px 16px", background:C.bg, borderBottom:`1px solid ${C.border}`,
+              fontSize:11, fontWeight:700, color:C.muted, letterSpacing:0.8 }}>TEAMS → CROSSBAR TEAM CODE</div>
+            <div style={{ maxHeight:300, overflow:"auto" }}>
+              {teams.map(t => (
+                <div key={t.id} style={{ display:"flex", alignItems:"center", gap:12, padding:"8px 16px",
+                  borderBottom:`1px solid ${C.border}` }}>
+                  <div style={{ flex:1, fontSize:13 }}>
+                    <span style={{ fontWeight:600 }}>{t.name}</span>
+                    <span style={{ color:C.muted, marginLeft:8, fontSize:12 }}>{t.ageGroup}</span>
+                  </div>
+                  <input value={teamMap[t.id]||""} placeholder="Crossbar code"
+                    onChange={e => setTeamMap(m => ({ ...m, [t.id]:e.target.value }))}
+                    style={{ ...inp, width:180,
+                      borderColor: (teamMap[t.id]||"").trim() ? C.border : "#FCA5A5" }} />
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* Fields mapping */}
+          <div style={{ background:C.white, borderRadius:12, border:`1px solid ${C.border}`, overflow:"hidden" }}>
+            <div style={{ padding:"10px 16px", background:C.bg, borderBottom:`1px solid ${C.border}`,
+              fontSize:11, fontWeight:700, color:C.muted, letterSpacing:0.8 }}>FIELDS → CROSSBAR FACILITY / SPACE</div>
+            {fields.map(f => (
+              <div key={f.id} style={{ display:"flex", alignItems:"center", gap:10, padding:"8px 16px",
+                borderBottom:`1px solid ${C.border}` }}>
+                <div style={{ flex:1, fontSize:13 }}>
+                  <span style={{ fontWeight:600 }}>{f.name}</span>
+                  <span style={{ color:C.muted, marginLeft:8, fontSize:12 }}>{f.location}</span>
+                </div>
+                <input value={fieldMap[f.id]?.facility||""} placeholder="Facility name"
+                  onChange={e => setFieldMap(m => ({ ...m, [f.id]:{ ...m[f.id], facility:e.target.value } }))}
+                  style={{ ...inp, width:150,
+                    borderColor: (fieldMap[f.id]?.facility||"").trim() ? C.border : "#FCA5A5" }} />
+                <input value={fieldMap[f.id]?.space||""} placeholder="Space (optional)"
+                  onChange={e => setFieldMap(m => ({ ...m, [f.id]:{ ...m[f.id], space:e.target.value } }))}
+                  style={{ ...inp, width:150 }} />
+              </div>
+            ))}
+          </div>
+
+          <div style={{ display:"flex", alignItems:"center", gap:14 }}>
+            <Btn onClick={saveMappings} disabled={saving}>{saving ? "Saving…" : "Save Mappings"}</Btn>
+            {savedMsg && <span style={{ fontSize:13, color:C.success, fontWeight:600 }}>{savedMsg}</span>}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+const inp = {
+  padding:"6px 10px", border:`1px solid ${C.border}`, borderRadius:8, fontSize:13,
+  fontFamily:"DM Sans,sans-serif", outline:"none",
+};
+
 /* ── Field Lining Tracker ──────────────────────────────── */
 function LiningTracker({ fields, games, liningLogs, upLiningLogs, user, today }) {
   const [logging, setLogging] = useState(null); // fieldId being logged
@@ -4104,6 +4346,7 @@ const ICONS = {
   "chevron-up":     <><polyline points="18 15 12 9 6 15"/></>,
   "whistle":        <><circle cx="9" cy="14" r="6"/><path d="M14.5 11.5L21 8"/><path d="M14.5 13L21 11"/><path d="M9 8V5h4"/></>,
   "printer":        <><polyline points="6 9 6 2 18 2 18 9"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/></>,
+  "upload":         <><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></>,
 };
 function Icon({ name, size=16, color="currentColor" }) {
   const paths = ICONS[name] || ICONS["check"];
