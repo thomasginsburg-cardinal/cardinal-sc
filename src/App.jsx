@@ -140,14 +140,14 @@ const getFormatMap = lg => SPORT_FORMATS[lg?.sport] || SPORT_FORMATS.outdoor;
 const SEED_LEAGUE_ID  = "outdoor-rec-001";
 const TRAVEL_LEAGUE_ID = "travel-001";
 const CITY_LEAGUE_ID   = "city-001";
-const ALL_AGE_GROUPS = [
+const ALL_AGE_GROUPS = [...new Set([
   // Rec
   "U6","U8","U10",
   // Travel (Boys / Girls)
   "U9B","U9G","U10B","U10G","U11B","U11G","U12B","U12G","U13B","U13G","U14B","U14G",
   // City
   "U12G","U14G","U12 Coed","U14 Coed",
-];
+])];
 const DAY_LABELS  = ["Sun","Mon","Tue","Wed","Thu","Fri","Sat"];
 
 const C = {
