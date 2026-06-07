@@ -126,12 +126,28 @@ async function syncTable(table, newArr, oldArr, mapper) {
 /* ─── CONSTANTS ───────────────────────────────────────────── */
 const AGE_GROUPS = ["U6", "U8", "U10"];
 const SPORT_FORMATS = {
-  outdoor: { U4:"3v3", U6:"4v4", U8:"7v7", U10:"7v7", U12:"9v9", U14:"11v11", U16:"11v11", U18:"11v11" },
+  outdoor: {
+    U4:"3v3", U6:"4v4", U8:"7v7", U10:"7v7", U12:"9v9", U14:"11v11", U16:"11v11", U18:"11v11",
+    // Travel (gendered)
+    U9B:"7v7",  U9G:"7v7",  U10B:"7v7",  U10G:"7v7",  U11B:"9v9",  U11G:"9v9",
+    U12B:"9v9", U12G:"9v9", U13B:"11v11", U13G:"11v11", U14B:"11v11", U14G:"11v11",
+    // City league
+    "U12 Coed":"9v9", "U14 Coed":"11v11",
+  },
   futsal:  { U4:"3v3", U6:"3v3", U8:"4v4", U10:"5v5", U12:"5v5", U14:"5v5",  U16:"5v5",  U18:"5v5"  },
 };
 const getFormatMap = lg => SPORT_FORMATS[lg?.sport] || SPORT_FORMATS.outdoor;
-const SEED_LEAGUE_ID = "outdoor-rec-001";
-const ALL_AGE_GROUPS = ["U4","U6","U8","U10","U12","U14","U16","U18"];
+const SEED_LEAGUE_ID  = "outdoor-rec-001";
+const TRAVEL_LEAGUE_ID = "travel-001";
+const CITY_LEAGUE_ID   = "city-001";
+const ALL_AGE_GROUPS = [
+  // Rec
+  "U6","U8","U10",
+  // Travel (Boys / Girls)
+  "U9B","U9G","U10B","U10G","U11B","U11G","U12B","U12G","U13B","U13G","U14B","U14G",
+  // City
+  "U12G","U14G","U12 Coed","U14 Coed",
+];
 const DAY_LABELS  = ["Sun","Mon","Tue","Wed","Thu","Fri","Sat"];
 
 const C = {
@@ -291,7 +307,9 @@ function gameDates(start, end, dayNums) {
 function buildSeed() {
   return {
     leagues: [
-      { id:SEED_LEAGUE_ID, name:"Outdoor Rec", sport:"outdoor", ageGroups:["U6","U8","U10"] },
+      { id:SEED_LEAGUE_ID,   name:"Rec",    sport:"outdoor", ageGroups:["U6","U8","U10"] },
+      { id:TRAVEL_LEAGUE_ID,  name:"Travel", sport:"outdoor", ageGroups:["U9B","U9G","U10B","U10G","U11B","U11G","U12B","U12G","U13B","U13G","U14B","U14G"] },
+      { id:CITY_LEAGUE_ID,    name:"City",   sport:"outdoor", ageGroups:["U10G","U12G","U14G","U12 Coed","U14 Coed"] },
     ],
     users:  [{ id:"admin", name:"League Admin", role:"admin", pin:"0000" }],
     teams:  [
@@ -1271,7 +1289,8 @@ function FieldForm({ initial, onSave, onClose, activeLeague }) {
 /* ═══════════════════════════════════════════════════════════
    SCHEDULE VIEWER  — Calendar + Day Detail + List
 ═══════════════════════════════════════════════════════════ */
-function ScheduleViewer({ games, practices = [], blocked = [], fields = [], upGames, upPractices, upBlocked }) {
+function ScheduleViewer({ games, practices = [], blocked = [], fields = [], teams = [],
+                          upGames, upPractices, upBlocked, activeLeagueId, activeLeague }) {
   const today      = new Date().toISOString().split("T")[0];
   const [view,     setView]     = useState("calendar");
   const [selDate,  setSelDate]  = useState(today);
@@ -1282,6 +1301,7 @@ function ScheduleViewer({ games, practices = [], blocked = [], fields = [], upGa
   const [filterAG,     setFilterAG]     = useState("All");
   const [search,       setSearch]       = useState("");
   const [confirm,      setConfirm]      = useState(null);
+  const [gameModal,    setGameModal]    = useState(null);  // manual add-game form
 
   // ── Normalise all sources into one array ─────────────────
   const importedBlocked = blocked.filter(b => b.eventType === "game" || b.eventType === "practice");
@@ -1350,6 +1370,19 @@ function ScheduleViewer({ games, practices = [], blocked = [], fields = [], upGa
         : isGame   ? upGames(games.filter(g=>g.id!==x.id))
         :            upPractices(practices.filter(p=>p.id!==x.id)),
     });
+  };
+
+  // Manually add a single game (for Travel/City teams whose games aren't generated)
+  const saveGame = async (g) => {
+    const game = {
+      ...g,
+      id: g.id || uid(),
+      leagueId: activeLeagueId,
+      status: g.status || "scheduled",
+      fieldName: fields.find(f => f.id === g.fieldId)?.name || g.fieldName || "",
+    };
+    await upGames(g.id ? games.map(x => x.id===g.id ? game : x) : [...games, game]);
+    setGameModal(null);
   };
 
   // ── Export ────────────────────────────────────────────────
@@ -1583,6 +1616,7 @@ function ScheduleViewer({ games, practices = [], blocked = [], fields = [], upGa
         subtitle={`${games.length} game${games.length!==1?"s":""} · ${practices.length} practice${practices.length!==1?"s":""} · ${importedBlocked.length} imported`}
         action={
           <div style={{ display:"flex", gap:8 }}>
+            <Btn onClick={() => setGameModal({})}>＋ Add Game</Btn>
             <Btn onClick={exportCSV} outline>Export CSV</Btn>
             <div style={{ display:"flex", background:C.bg, borderRadius:9, padding:3, border:`1px solid ${C.border}` }}>
               {[["calendar","Calendar"],["list","List"]].map(([v,l]) => (
@@ -1693,10 +1727,126 @@ function ScheduleViewer({ games, practices = [], blocked = [], fields = [], upGa
       )}
 
       <ConfirmModal confirm={confirm} onClose={() => setConfirm(null)} />
+
+      {gameModal !== null && (
+        <Modal title={gameModal.id ? "Edit Game" : "Add Game"} onClose={() => setGameModal(null)}>
+          <GameForm initial={gameModal} teams={teams} fields={fields}
+            activeLeague={activeLeague} onSave={saveGame} onClose={() => setGameModal(null)} />
+        </Modal>
+      )}
     </div>
   );
 }
 
+/* Manual single-game entry — used for Travel/City teams whose games
+   aren't generated, but still need to occupy field time. */
+function GameForm({ initial, teams, fields, activeLeague, onSave, onClose }) {
+  const ageGroups = activeLeague?.ageGroups || [];
+  const [v, setV] = useState({
+    date:"", time:"", endTime:"",
+    homeTeamId:"", homeTeamName:"",
+    awayTeamId:"", awayTeamName:"",
+    fieldId:"", ageGroup: ageGroups[0] || "",
+    ...initial,
+  });
+  const [awayMode, setAwayMode] = useState(initial?.awayTeamId ? "roster" : "text");
+
+  const set = (k, val) => setV(s => ({ ...s, [k]: val }));
+
+  const pickHome = (id) => {
+    const t = teams.find(x => x.id === id);
+    setV(s => ({ ...s, homeTeamId:id, homeTeamName:t?.name || "",
+      ageGroup: t?.ageGroup || s.ageGroup }));
+  };
+  const pickAway = (id) => {
+    const t = teams.find(x => x.id === id);
+    setV(s => ({ ...s, awayTeamId:id, awayTeamName:t?.name || "" }));
+  };
+
+  const valid = v.date && v.time && v.homeTeamName && v.awayTeamName && v.fieldId;
+
+  return (
+    <div style={{ display:"flex", flexDirection:"column", gap:16 }}>
+      <div style={{ display:"flex", gap:10 }}>
+        <div style={{ flex:1 }}>
+          <Label>DATE</Label>
+          <input type="date" value={v.date} onChange={e=>set("date",e.target.value)} style={{ ...inp, width:"100%", marginTop:6 }} />
+        </div>
+        <div style={{ width:120 }}>
+          <Label>START</Label>
+          <input type="time" value={to24(v.time)} onChange={e=>set("time",from24(e.target.value))} style={{ ...inp, width:"100%", marginTop:6 }} />
+        </div>
+        <div style={{ width:120 }}>
+          <Label>END</Label>
+          <input type="time" value={to24(v.endTime)} onChange={e=>set("endTime",from24(e.target.value))} style={{ ...inp, width:"100%", marginTop:6 }} />
+        </div>
+      </div>
+
+      <div>
+        <Label>HOME TEAM</Label>
+        <select value={v.homeTeamId} onChange={e=>pickHome(e.target.value)}
+          style={{ ...inp, width:"100%", marginTop:6, background:C.white }}>
+          <option value="">— Select home team —</option>
+          {teams.map(t => <option key={t.id} value={t.id}>{t.name} ({t.ageGroup})</option>)}
+        </select>
+      </div>
+
+      <div>
+        <Label>OPPONENT</Label>
+        <div style={{ display:"flex", gap:6, margin:"6px 0" }}>
+          <button onClick={()=>setAwayMode("roster")} style={chip(awayMode==="roster")}>From roster</button>
+          <button onClick={()=>setAwayMode("text")}   style={chip(awayMode==="text")}>External team</button>
+        </div>
+        {awayMode==="roster" ? (
+          <select value={v.awayTeamId} onChange={e=>pickAway(e.target.value)}
+            style={{ ...inp, width:"100%", background:C.white }}>
+            <option value="">— Select opponent —</option>
+            {teams.filter(t=>t.id!==v.homeTeamId).map(t => <option key={t.id} value={t.id}>{t.name} ({t.ageGroup})</option>)}
+          </select>
+        ) : (
+          <input value={v.awayTeamName} placeholder="Opponent name (e.g. Lakeside United)"
+            onChange={e=>setV(s=>({ ...s, awayTeamId:"", awayTeamName:e.target.value }))}
+            style={{ ...inp, width:"100%" }} />
+        )}
+      </div>
+
+      <div style={{ display:"flex", gap:10 }}>
+        <div style={{ flex:1 }}>
+          <Label>FIELD</Label>
+          <select value={v.fieldId} onChange={e=>set("fieldId",e.target.value)}
+            style={{ ...inp, width:"100%", marginTop:6, background:C.white }}>
+            <option value="">— Select field —</option>
+            {fields.map(f => <option key={f.id} value={f.id}>{f.name}</option>)}
+          </select>
+        </div>
+        <div style={{ width:140 }}>
+          <Label>AGE GROUP</Label>
+          <select value={v.ageGroup} onChange={e=>set("ageGroup",e.target.value)}
+            style={{ ...inp, width:"100%", marginTop:6, background:C.white }}>
+            {ageGroups.map(ag => <option key={ag} value={ag}>{ag}</option>)}
+          </select>
+        </div>
+      </div>
+
+      <div style={{ display:"flex", gap:10, marginTop:4 }}>
+        <Btn onClick={() => valid && onSave(v)} full disabled={!valid}>Save Game</Btn>
+        <Btn onClick={onClose} outline>Cancel</Btn>
+      </div>
+    </div>
+  );
+}
+
+/* Convert stored display time ("6:00 PM") <-> 24h input value ("18:00") */
+function to24(t) {
+  const m = timeToMin(t);
+  if (m < 0) return "";
+  return `${String(Math.floor(m/60)).padStart(2,"0")}:${String(m%60).padStart(2,"0")}`;
+}
+function from24(hhmm) {
+  if (!hhmm) return "";
+  const [h,mn] = hhmm.split(":").map(Number);
+  return minToTime(h*60+mn);
+}
 
 /* ═══════════════════════════════════════════════════════════
    SCHEDULE GENERATOR
