@@ -3352,7 +3352,7 @@ function UsersManager({ users, upUsers }) {
 function UserForm({ initial, existingPins = [], onSave, onClose }) {
   const [v, setV] = useState(() => {
     const base = { name:"", role:"scheduler", email:"", pin:"", ...initial };
-    if (!base.pin) base.pin = genUniquePin(existingPins);
+    if (!base.pin) base.pin = genUniquePin(existingPins, 6);
     return base;
   });
   const set = k => e => setV(p => ({...p, [k]:e.target.value}));
@@ -3374,11 +3374,11 @@ function UserForm({ initial, existingPins = [], onSave, onClose }) {
       </div>
       <FInput label="Email" value={v.email||""} onChange={set("email")} placeholder="e.g. scheduler@cardinalsoccer.com" type="email" />
       <div>
-        <Label>PIN (4+ DIGITS)</Label>
+        <Label>PIN (6 DIGITS)</Label>
         <div style={{ display:"flex", gap:8, alignItems:"center", marginTop:8 }}>
-          <input value={v.pin} onChange={set("pin")} placeholder="e.g. 9876" type="text" maxLength={8}
+          <input value={v.pin} onChange={set("pin")} placeholder="e.g. 481902" type="text" maxLength={8}
             style={{ ...inp, flex:1, fontFamily:"var(--font-mono)", fontSize:15, letterSpacing:2 }} />
-          <button type="button" onClick={() => setV(p => ({ ...p, pin: genUniquePin(existingPins) }))}
+          <button type="button" onClick={() => setV(p => ({ ...p, pin: genUniquePin(existingPins, 6) }))}
             style={{ padding:"9px 14px", border:`1.5px solid ${C.border}`, background:C.white, color:C.red,
               borderRadius:"var(--r-sm)", fontSize:13, fontWeight:600, cursor:"pointer", whiteSpace:"nowrap" }}>
             Generate
