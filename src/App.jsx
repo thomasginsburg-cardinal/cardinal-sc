@@ -576,6 +576,40 @@ export default function App() {
     })();
   }, []);
 
+  /* ── Live sync: when ANY client changes a table, refetch just that table.
+     Debounced so a bulk save (which upserts the whole array) collapses into
+     one fetch. Self-echo is harmless — it re-pulls identical data. ── */
+  useEffect(() => {
+    if (!SUPABASE_URL || !SUPABASE_ANON_KEY) return;
+    const wired = {
+      leagues:        { map: mapLeague,   set: setLeagues   },
+      users:          { map: mapUser,     set: setUsers     },
+      teams:          { map: mapTeam,     set: setTeams     },
+      fields:         { map: mapField,    set: setFields    },
+      games:          { map: mapGame,     set: setGames     },
+      blocked:        { map: mapBlocked,  set: setBlocked   },
+      practices:      { map: mapPractice, set: setPractices },
+      field_requests: { map: mapRequest,  set: setRequests  },
+      field_lining:   { map: mapLining,   set: setLiningLogs },
+    };
+    const timers = {};
+    const refetch = (name) => {
+      clearTimeout(timers[name]);
+      timers[name] = setTimeout(async () => {
+        const { data, error } = await sb.from(name).select("*");
+        if (!error && data) wired[name].set(data.map(wired[name].map.fromRow));
+      }, 250);
+    };
+    const channel = sb.channel("csc-live");
+    Object.keys(wired).forEach(name =>
+      channel.on("postgres_changes", { event:"*", schema:"public", table:name }, () => refetch(name)));
+    channel.subscribe();
+    return () => {
+      Object.values(timers).forEach(clearTimeout);
+      sb.removeChannel(channel);
+    };
+  }, []);
+
   /* ── Updaters: diff → Supabase, then update local state ── */
   const upTeams     = async v => { await syncTable("teams",         v, teams,     mapTeam);     setTeams(v);     };
   const upFields    = async v => { await syncTable("fields",        v, fields,    mapField);    setFields(v);    };
