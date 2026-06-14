@@ -8,6 +8,14 @@ const SUPABASE_ANON_KEY = import.meta.env.VITE_SUPABASE_ANON_KEY ?? "";
 const sb = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 
 const uid = () => Math.random().toString(36).slice(2, 9);
+/* Auto-generate a unique numeric PIN (avoids collisions with existing ones). */
+const genPin = (len = 4) => Array.from({ length: len }, () => Math.floor(Math.random() * 10)).join("");
+const genUniquePin = (existing = [], len = 4) => {
+  const taken = new Set(existing.filter(Boolean).map(String));
+  let p, tries = 0;
+  do { p = genPin(len); tries++; } while (taken.has(p) && tries < 100);
+  return p;
+};
 
 /* ─── EMAIL (Resend) ──────────────────────────────────────── */
 const RESEND_KEY    = import.meta.env.VITE_RESEND_API_KEY ?? "";
@@ -241,30 +249,28 @@ function tagTint(key) {
 /* ═══════════════════════════════════════════════════════════════════════
    LOGIN SCREEN  (reskinned — same logic, sticker-book look)
    ═══════════════════════════════════════════════════════════════════════ */
-function LoginScreen({ users, teams, onLogin }) {
+function LoginScreen({ onLogin }) {
   const [pin,   setPin]   = useState("");
   const [error, setError] = useState("");
+  const [busy,  setBusy]  = useState(false);
 
-  const attempt = () => {
-    const admin = users.find(u => u.role === "admin" && u.pin === pin);
-    if (admin) { onLogin(admin); return; }
-    const scheduler = users.find(u => u.role === "scheduler" && u.pin === pin);
-    if (scheduler) { onLogin(scheduler); return; }
-    const staff = users.find(u => u.role === "staff" && u.pin === pin);
-    if (staff) { onLogin(staff); return; }
-    const fieldmgr = users.find(u => u.role === "fieldmanager" && u.pin === pin);
-    if (fieldmgr) { onLogin(fieldmgr); return; }
-    const referee = users.find(u => u.role === "referee" && u.pin === pin);
-    if (referee) { onLogin(referee); return; }
-    const team = teams.find(t => t.pin === pin);
-    if (team) {
-      onLogin({ id:"coach-"+team.id, name:team.coachName||"Coach", role:"coach",
-                teamId:team.id, teamName:team.name, ageGroup:team.ageGroup,
-                coachEmail:team.coachEmail||"" });
-      return;
+  const attempt = async () => {
+    if (busy || !pin) return;
+    setBusy(true); setError("");
+    try {
+      const { data, error: fnErr } = await sb.functions.invoke("login", { body: { pin } });
+      if (fnErr) throw fnErr;
+      if (data?.ok && data.user) { onLogin(data.user); return; }
+      if (data?.reason === "locked")
+        setError(`Too many tries. Try again in about ${data.minutes || 10} min.`);
+      else
+        setError("That PIN didn't match. Check it and try again.");
+      setPin("");
+    } catch (e) {
+      setError("Couldn't reach the login service. Check your connection and try again.");
+    } finally {
+      setBusy(false);
     }
-    setError("That PIN didn't match. Check it and try again.");
-    setPin("");
   };
 
   return (
@@ -295,9 +301,9 @@ function LoginScreen({ users, teams, onLogin }) {
         />
         {error && <div style={{ color:"var(--red)", fontSize:13, marginTop:8 }}>{error}</div>}
 
-        <button onClick={attempt} className="csc-btn"
+        <button onClick={attempt} disabled={busy} className="csc-btn"
           style={{ width:"100%", padding:14, marginTop:18, fontSize:16 }}>
-          Sign in
+          {busy ? "Signing in…" : "Sign in"}
         </button>
       </div>
     </div>
@@ -652,7 +658,7 @@ export default function App() {
   const common = { teams, fields, games, blocked, users, practices, leagues, requests, liningLogs,
                    upTeams, upFields, upGames, upBlocked, upUsers, upPractices, upLeagues, upRequests, upLiningLogs };
 
-  if (!user) return <LoginScreen {...common} onLogin={setUser} />;
+  if (!user) return <LoginScreen onLogin={setUser} />;
   if (user.role === "admin")     return <AdminDashboard     {...common} user={user} onLogout={() => setUser(null)} />;
   if (user.role === "scheduler") return <SchedulerDashboard {...common} user={user} onLogout={() => setUser(null)} />;
   if (user.role === "staff")        return <StaffDashboard        {...common} user={user} onLogout={() => setUser(null)} />;
@@ -911,7 +917,7 @@ function TeamsManager({ teams, upTeams, activeLeagueId, activeLeague }) {
 
       {modal!==null && (
         <Modal title={modal.id ? "Edit Team" : "Add Team"} onClose={() => setModal(null)}>
-          <TeamForm initial={modal} ageGroups={leagueAGs} onSave={handleSave} onClose={() => setModal(null)} />
+          <TeamForm initial={modal} ageGroups={leagueAGs} existingPins={teams.map(t => t.pin)} onSave={handleSave} onClose={() => setModal(null)} />
         </Modal>
       )}
 
@@ -920,8 +926,12 @@ function TeamsManager({ teams, upTeams, activeLeagueId, activeLeague }) {
   );
 }
 
-function TeamForm({ initial, ageGroups, onSave, onClose }) {
-  const [v, setV] = useState({ name:"", ageGroup:ageGroups[0]||"U6", coachName:"", coachEmail:"", pin:"", ...initial });
+function TeamForm({ initial, ageGroups, existingPins = [], onSave, onClose }) {
+  const [v, setV] = useState(() => {
+    const base = { name:"", ageGroup:ageGroups[0]||"U6", coachName:"", coachEmail:"", pin:"", ...initial };
+    if (!base.pin) base.pin = genUniquePin(existingPins);
+    return base;
+  });
   const set = k => e => setV(p => ({...p, [k]:e.target.value}));
   const valid = v.name.trim() && v.coachName.trim() && v.pin.trim().length >= 4;
   return (
@@ -941,7 +951,18 @@ function TeamForm({ initial, ageGroups, onSave, onClose }) {
       </div>
       <FInput label="Coach Name"  value={v.coachName}  onChange={set("coachName")}  placeholder="e.g. Coach Smith" />
       <FInput label="Coach Email" value={v.coachEmail||""} onChange={set("coachEmail")} placeholder="e.g. coach@email.com" type="email" />
-      <FInput label="Coach PIN (4+ digits)" value={v.pin} onChange={set("pin")} placeholder="e.g. 1234" type="text" maxLength={8} />
+      <div>
+        <Label>COACH PIN (4+ DIGITS)</Label>
+        <div style={{ display:"flex", gap:8, alignItems:"center", marginTop:8 }}>
+          <input value={v.pin} onChange={set("pin")} placeholder="e.g. 1234" type="text" maxLength={8}
+            style={{ ...inp, flex:1, fontFamily:"var(--font-mono)", fontSize:15, letterSpacing:2 }} />
+          <button type="button" onClick={() => setV(p => ({ ...p, pin: genUniquePin(existingPins) }))}
+            style={{ padding:"9px 14px", border:`1.5px solid ${C.border}`, background:C.white, color:C.red,
+              borderRadius:"var(--r-sm)", fontSize:13, fontWeight:600, cursor:"pointer", whiteSpace:"nowrap" }}>
+            Generate
+          </button>
+        </div>
+      </div>
       <div style={{ display:"flex", gap:10, marginTop:6 }}>
         <Btn onClick={() => valid && onSave(v)} full disabled={!valid}>Save Team</Btn>
         <Btn onClick={onClose} outline>Cancel</Btn>
@@ -3289,7 +3310,7 @@ function UsersManager({ users, upUsers }) {
       {/* Edit / Add modal */}
       {modal !== null && (
         <Modal title={modal.id ? "Edit User" : "Add Staff User"} onClose={() => setModal(null)}>
-          <UserForm initial={modal} onSave={handleSave} onClose={() => setModal(null)} />
+          <UserForm initial={modal} existingPins={users.map(u => u.pin)} onSave={handleSave} onClose={() => setModal(null)} />
         </Modal>
       )}
 
@@ -3328,8 +3349,12 @@ function UsersManager({ users, upUsers }) {
   );
 }
 
-function UserForm({ initial, onSave, onClose }) {
-  const [v, setV] = useState({ name:"", role:"scheduler", email:"", pin:"", ...initial });
+function UserForm({ initial, existingPins = [], onSave, onClose }) {
+  const [v, setV] = useState(() => {
+    const base = { name:"", role:"scheduler", email:"", pin:"", ...initial };
+    if (!base.pin) base.pin = genUniquePin(existingPins);
+    return base;
+  });
   const set = k => e => setV(p => ({...p, [k]:e.target.value}));
   const valid = v.name.trim() && v.pin.trim().length >= 4;
   return (
@@ -3348,7 +3373,18 @@ function UserForm({ initial, onSave, onClose }) {
         </div>
       </div>
       <FInput label="Email" value={v.email||""} onChange={set("email")} placeholder="e.g. scheduler@cardinalsoccer.com" type="email" />
-      <FInput label="PIN (4+ digits)" value={v.pin} onChange={set("pin")} placeholder="e.g. 9876" type="text" maxLength={8} />
+      <div>
+        <Label>PIN (4+ DIGITS)</Label>
+        <div style={{ display:"flex", gap:8, alignItems:"center", marginTop:8 }}>
+          <input value={v.pin} onChange={set("pin")} placeholder="e.g. 9876" type="text" maxLength={8}
+            style={{ ...inp, flex:1, fontFamily:"var(--font-mono)", fontSize:15, letterSpacing:2 }} />
+          <button type="button" onClick={() => setV(p => ({ ...p, pin: genUniquePin(existingPins) }))}
+            style={{ padding:"9px 14px", border:`1.5px solid ${C.border}`, background:C.white, color:C.red,
+              borderRadius:"var(--r-sm)", fontSize:13, fontWeight:600, cursor:"pointer", whiteSpace:"nowrap" }}>
+            Generate
+          </button>
+        </div>
+      </div>
       <div style={{ display:"flex", gap:10, marginTop:4 }}>
         <Btn onClick={() => valid && onSave(v)} full disabled={!valid}>Save User</Btn>
         <Btn onClick={onClose} outline>Cancel</Btn>
