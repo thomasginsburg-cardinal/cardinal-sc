@@ -23,14 +23,62 @@ const FROM_ADDRESS  = "schedule@cardinalsoccer.com";
 const SCHED_EMAIL   = "Schedule@cardinalsoccerclub.org";
 
 async function sendEmail({ to, subject, html }) {
-  if (!RESEND_KEY) { console.warn("[CSC] No VITE_RESEND_API_KEY — email skipped"); return; }
+  // Routes through the server-side `send-email` Edge Function so the Resend
+  // key stays on the server and is never shipped to the browser.
   try {
-    await fetch("https://api.resend.com/emails", {
-      method: "POST",
-      headers: { "Content-Type":"application/json", "Authorization":`Bearer ${RESEND_KEY}` },
-      body: JSON.stringify({ from: FROM_ADDRESS, to, subject, html }),
-    });
-  } catch(e) { console.error("[CSC] Email error:", e.message); }
+    const { error } = await sb.functions.invoke("send-email", { body: { to, subject, html } });
+    if (error) console.error("[CSC] Email error:", error.message);
+  } catch (e) { console.error("[CSC] Email error:", e.message); }
+}
+
+/* ─── CHANGE ALERTS (Phase 2) ─────────────────────────────────
+   Who to notify when a game changes, what changed, and the email body. */
+function gameRecipients(game, teams = [], users = []) {
+  const out = [], seen = new Set();
+  const add = (name, email, role) => {
+    const e = String(email || "").trim();
+    if (!e || seen.has(e.toLowerCase())) return;
+    seen.add(e.toLowerCase());
+    out.push({ name: name || "—", email: e, role });
+  };
+  const home = teams.find(t => t.id === game.homeTeamId);
+  if (home) add(home.coachName, home.coachEmail, `Coach · ${home.name}`);
+  const away = teams.find(t => t.id === game.awayTeamId);
+  if (away) add(away.coachName, away.coachEmail, `Coach · ${away.name}`);
+  users.filter(u => u.role === "referee").forEach(u => add(u.name, u.email, "Referee Assigner"));
+  users.filter(u => u.role === "admin" || u.role === "scheduler")
+       .forEach(u => add(u.name, u.email, "League"));
+  return out;
+}
+function gameChanges(oldG, newG) {
+  const ch = [];
+  if (oldG.date !== newG.date)       ch.push({ field: "Date",  from: oldG.date || "—",      to: newG.date || "—" });
+  if (oldG.time !== newG.time)       ch.push({ field: "Time",  from: oldG.time || "—",      to: newG.time || "—" });
+  if (oldG.fieldId !== newG.fieldId) ch.push({ field: "Field", from: oldG.fieldName || "—", to: newG.fieldName || "—" });
+  return ch;
+}
+function buildAlertEmail(kind, game, changes = []) {
+  const vs    = `${game.homeTeamName || "TBD"} vs ${game.awayTeamName || "TBD"}`;
+  const when  = `${game.date || "TBD"}${game.time ? ` at ${game.time}` : ""}`;
+  const where = game.fieldName || "TBD";
+  const head  = kind === "new" ? "New game scheduled"
+              : kind === "cancel" ? "Game cancelled" : "Game schedule change";
+  let body = `<p style="font-size:16px"><strong>${vs}</strong>${game.ageGroup ? ` &middot; ${game.ageGroup}` : ""}</p>`;
+  if (kind === "cancel") {
+    body += `<p>This game has been <strong>cancelled</strong>.</p><p>Was: ${when} &middot; ${where}</p>`;
+  } else if (kind === "new") {
+    body += `<p>A game has been added to the schedule:</p><p><strong>${when}</strong> &middot; ${where}</p>`;
+  } else {
+    body += `<p>The following changed:</p><ul>` +
+      changes.map(c => `<li><strong>${c.field}:</strong> ${c.from} &rarr; ${c.to}</li>`).join("") +
+      `</ul><p>Current details: <strong>${when}</strong> &middot; ${where}</p>`;
+  }
+  return {
+    subject: `${head}: ${vs}${game.date ? ` (${game.date})` : ""}`,
+    html: `<div style="font-family:sans-serif;color:#231F20">
+      <h2 style="color:#D2184D;margin:0 0 12px">${head}</h2>${body}
+      <p style="color:#999;font-size:12px;margin-top:20px">Cardinal Soccer Club &middot; automated scheduling notice</p></div>`,
+  };
 }
 
 /* ─── ROW MAPPERS  (JS camelCase ↔ Postgres snake_case) ──── */
@@ -1413,7 +1461,66 @@ function FieldForm({ initial, onSave, onClose, activeLeague }) {
 /* ═══════════════════════════════════════════════════════════
    SCHEDULE VIEWER  — Calendar + Day Detail + List
 ═══════════════════════════════════════════════════════════ */
-function ScheduleViewer({ games, practices = [], blocked = [], fields = [], teams = [],
+function NotifyModal({ kind, game, changes = [], recipients = [], onClose }) {
+  const [sending, setSending] = useState(false);
+  const [sent, setSent]       = useState(false);
+  const { subject, html }     = buildAlertEmail(kind, game, changes);
+  const vs    = `${game.homeTeamName || "TBD"} vs ${game.awayTeamName || "TBD"}`;
+  const title = kind === "new" ? "Notify about new game"
+              : kind === "cancel" ? "Notify about cancellation" : "Notify about this change";
+
+  const send = async () => {
+    setSending(true);
+    await sendEmail({ to: recipients.map(r => r.email), subject, html });
+    setSending(false); setSent(true);
+    setTimeout(onClose, 1000);
+  };
+
+  return (
+    <Modal title={title} onClose={onClose}>
+      <div style={{ fontSize:15, fontWeight:600, color:C.text, marginBottom:4 }}>{vs}</div>
+      <div style={{ fontSize:13, color:C.sub, marginBottom:14 }}>
+        {game.date || "TBD"}{game.time ? ` · ${game.time}` : ""} · {game.fieldName || "TBD"}
+      </div>
+
+      {kind === "change" && changes.length > 0 && (
+        <div style={{ background:C.bg, borderRadius:"var(--r-sm)", padding:"12px 14px", marginBottom:16 }}>
+          {changes.map((c, i) => (
+            <div key={i} style={{ fontSize:13, color:C.text, marginBottom:i<changes.length-1?6:0 }}>
+              <strong>{c.field}:</strong>{" "}
+              <span style={{ color:C.muted, textDecoration:"line-through" }}>{c.from}</span>{" → "}
+              <span style={{ color:C.red, fontWeight:600 }}>{c.to}</span>
+            </div>
+          ))}
+        </div>
+      )}
+
+      <Label>WILL NOTIFY {recipients.length} {recipients.length === 1 ? "PERSON" : "PEOPLE"}</Label>
+      <div style={{ marginTop:8, marginBottom:18, maxHeight:200, overflowY:"auto",
+        border:`1.5px solid ${C.border}`, borderRadius:"var(--r-sm)" }}>
+        {recipients.map((r, i) => (
+          <div key={i} style={{ display:"flex", justifyContent:"space-between", alignItems:"center",
+            padding:"9px 12px", borderBottom:i<recipients.length-1?`1px solid ${C.border}`:"none" }}>
+            <div>
+              <div style={{ fontSize:13.5, fontWeight:600, color:C.text }}>{r.name}</div>
+              <div style={{ fontSize:11.5, color:C.muted }}>{r.email}</div>
+            </div>
+            <span className="csc-tag" style={{ fontSize:10.5 }}>{r.role}</span>
+          </div>
+        ))}
+      </div>
+
+      <div style={{ display:"flex", gap:10 }}>
+        <Btn onClick={send} full disabled={sending || sent || recipients.length === 0}>
+          {sent ? "Sent ✓" : sending ? "Sending…" : `Send notification`}
+        </Btn>
+        <Btn onClick={onClose} outline disabled={sending}>Skip</Btn>
+      </div>
+    </Modal>
+  );
+}
+
+function ScheduleViewer({ games, practices = [], blocked = [], fields = [], teams = [], users = [],
                           upGames, upPractices, upBlocked, activeLeagueId, activeLeague }) {
   const today      = new Date().toISOString().split("T")[0];
   const [view,     setView]     = useState("calendar");
@@ -1426,6 +1533,7 @@ function ScheduleViewer({ games, practices = [], blocked = [], fields = [], team
   const [search,       setSearch]       = useState("");
   const [confirm,      setConfirm]      = useState(null);
   const [gameModal,    setGameModal]    = useState(null);  // manual add-game form
+  const [notify,       setNotify]       = useState(null);  // pending change-alert
 
   // ── Normalise all sources into one array ─────────────────
   const importedBlocked = blocked.filter(b => b.eventType === "game" || b.eventType === "practice");
@@ -1489,10 +1597,16 @@ function ScheduleViewer({ games, practices = [], blocked = [], fields = [], team
       sub: when,
       message: "This removes it from the schedule. This can't be undone.",
       confirmLabel: "Yes, remove",
-      onConfirm: () =>
-        isImp      ? upBlocked(blocked.filter(b=>b.id!==x.id))
-        : isGame   ? upGames(games.filter(g=>g.id!==x.id))
-        :            upPractices(practices.filter(p=>p.id!==x.id)),
+      onConfirm: async () => {
+        if (isImp) return upBlocked(blocked.filter(b=>b.id!==x.id));
+        if (isGame) {
+          await upGames(games.filter(g=>g.id!==x.id));
+          const recipients = gameRecipients(x, teams, users);
+          if (recipients.length) setNotify({ kind:"cancel", game:x, changes:[], recipients });
+          return;
+        }
+        return upPractices(practices.filter(p=>p.id!==x.id));
+      },
     });
   };
 
@@ -1505,8 +1619,19 @@ function ScheduleViewer({ games, practices = [], blocked = [], fields = [], team
       status: g.status || "scheduled",
       fieldName: fields.find(f => f.id === g.fieldId)?.name || g.fieldName || "",
     };
+    const old = g.id ? games.find(x => x.id === g.id) : null;
     await upGames(g.id ? games.map(x => x.id===g.id ? game : x) : [...games, game]);
     setGameModal(null);
+    // Phase 2: offer to notify affected parties
+    const recipients = gameRecipients(game, teams, users);
+    if (recipients.length) {
+      if (!old) {
+        setNotify({ kind:"new", game, changes:[], recipients });
+      } else {
+        const changes = gameChanges(old, game);
+        if (changes.length) setNotify({ kind:"change", game, changes, recipients });
+      }
+    }
   };
 
   // ── Export ────────────────────────────────────────────────
@@ -1858,6 +1983,8 @@ function ScheduleViewer({ games, practices = [], blocked = [], fields = [], team
             activeLeague={activeLeague} onSave={saveGame} onClose={() => setGameModal(null)} />
         </Modal>
       )}
+
+      {notify && <NotifyModal {...notify} onClose={() => setNotify(null)} />}
     </div>
   );
 }
