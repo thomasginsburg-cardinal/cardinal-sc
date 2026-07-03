@@ -7,7 +7,7 @@ const SUPABASE_URL      = import.meta.env.VITE_SUPABASE_URL      ?? "";
 const SUPABASE_ANON_KEY = import.meta.env.VITE_SUPABASE_ANON_KEY ?? "";
 const sb = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 
-const uid = () => Math.random().toString(36).slice(2, 9);
+const uid = () => (crypto?.randomUUID ? crypto.randomUUID() : Math.random().toString(36).slice(2, 9) + Date.now().toString(36));
 /* Auto-generate a unique numeric PIN (avoids collisions with existing ones). */
 const genPin = (len = 4) => Array.from({ length: len }, () => Math.floor(Math.random() * 10)).join("");
 const genUniquePin = (existing = [], len = 4) => {
@@ -18,17 +18,52 @@ const genUniquePin = (existing = [], len = 4) => {
 };
 
 /* ─── EMAIL (Resend) ──────────────────────────────────────── */
-const RESEND_KEY    = import.meta.env.VITE_RESEND_API_KEY ?? "";
-const FROM_ADDRESS  = "schedule@cardinalsoccer.com";
 const SCHED_EMAIL   = "Schedule@cardinalsoccerclub.org";
 
 async function sendEmail({ to, subject, html }) {
   // Routes through the server-side `send-email` Edge Function so the Resend
   // key stays on the server and is never shipped to the browser.
+  // Returns true/false so callers (and the error banner) can react to failures.
   try {
-    const { error } = await sb.functions.invoke("send-email", { body: { to, subject, html } });
-    if (error) console.error("[CSC] Email error:", error.message);
-  } catch (e) { console.error("[CSC] Email error:", e.message); }
+    const { data, error } = await sb.functions.invoke("send-email", { body: { to, subject, html } });
+    if (error) throw new Error(error.message);
+    if (data?.error) throw new Error(String(data.error));
+    return true;
+  } catch (e) {
+    console.error("[CSC] Email error:", e.message);
+    reportSaveError("Notification email failed to send. Check Supabase → Edge Functions → send-email → Logs.");
+    return false;
+  }
+}
+
+/* ─── VISIBLE ERROR BANNER ────────────────────────────────────
+   Saves/emails used to fail silently (console only). Any failure now
+   surfaces as a dismissible banner so volunteers actually see it. */
+let _saveErrListener = null;
+function reportSaveError(msg) {
+  if (_saveErrListener) _saveErrListener(msg);
+  else console.error("[CSC]", msg);
+}
+function SaveErrorBanner() {
+  const [msg, setMsg] = useState(null);
+  useEffect(() => {
+    if (_saveErrListener) return;          // only one active listener
+    _saveErrListener = setMsg;
+    return () => { if (_saveErrListener === setMsg) _saveErrListener = null; };
+  }, []);
+  if (!msg) return null;
+  return (
+    <div style={{ position:"fixed", left:"50%", transform:"translateX(-50%)", bottom:18, zIndex:9999,
+      background:"#B0123F", color:"#fff", padding:"12px 18px", borderRadius:12,
+      boxShadow:"0 8px 24px rgba(0,0,0,.3)", display:"flex", gap:14, alignItems:"center",
+      maxWidth:"92vw", fontSize:13.5, lineHeight:1.4 }}>
+      <span>{msg}</span>
+      <button onClick={() => setMsg(null)} style={{ background:"rgba(255,255,255,.18)", border:"none",
+        color:"#fff", borderRadius:8, padding:"6px 12px", cursor:"pointer", fontWeight:600, flexShrink:0 }}>
+        Dismiss
+      </button>
+    </div>
+  );
 }
 
 /* ─── CHANGE ALERTS (Phase 2) ─────────────────────────────────
@@ -166,17 +201,21 @@ const mapPractice = {
 /* ─── SYNC HELPER ─────────────────────────────────────────── */
 // Diffs newArr vs oldArr → deletes removed rows, upserts new/changed rows.
 async function syncTable(table, newArr, oldArr, mapper) {
+  let ok = true;
   const oldIds   = new Set((oldArr ?? []).map(x => x.id));
   const newIds   = new Set((newArr ?? []).map(x => x.id));
   const toDelete = [...oldIds].filter(id => !newIds.has(id));
   if (toDelete.length) {
     const { error } = await sb.from(table).delete().in("id", toDelete);
-    if (error) console.error(`[CSC] delete ${table}:`, error.message);
+    if (error) { ok = false; console.error(`[CSC] delete ${table}:`, error.message); }
   }
   if (newArr.length) {
     const { error } = await sb.from(table).upsert(newArr.map(mapper.toRow), { onConflict: "id" });
-    if (error) console.error(`[CSC] upsert ${table}:`, error.message);
+    if (error) { ok = false; console.error(`[CSC] upsert ${table}:`, error.message); }
   }
+  if (!ok) reportSaveError(
+    "That change didn't save to the database. Check your connection and try the edit again.");
+  return ok;
 }
 
 /* ─── CONSTANTS ───────────────────────────────────────────── */
@@ -223,7 +262,7 @@ const C = {
 /* ── Token sheet + utility classes. This is the design system; lean on the
    CSS variables and .csc-* classes as you convert each screen. ── */
 function CSCTheme() {
-  return (
+  return (<>
     <style>{`
       @import url('https://fonts.googleapis.com/css2?family=Fredoka:wght@400;500;600;700&family=DM+Sans:wght@400;500;600;700&family=DM+Mono:wght@400;500&display=swap');
 
@@ -271,7 +310,8 @@ function CSCTheme() {
       .sched-del{opacity:0; transition:opacity .12s;}
       .sched-row:hover .sched-del{opacity:1;}
     `}</style>
-  );
+    <SaveErrorBanner />
+  </>);
 }
 
 /* ── Logo helpers ── */
@@ -1464,16 +1504,18 @@ function FieldForm({ initial, onSave, onClose, activeLeague }) {
 function NotifyModal({ kind, game, changes = [], recipients = [], onClose }) {
   const [sending, setSending] = useState(false);
   const [sent, setSent]       = useState(false);
+  const [fail, setFail]       = useState(false);
   const { subject, html }     = buildAlertEmail(kind, game, changes);
   const vs    = `${game.homeTeamName || "TBD"} vs ${game.awayTeamName || "TBD"}`;
   const title = kind === "new" ? "Notify about new game"
               : kind === "cancel" ? "Notify about cancellation" : "Notify about this change";
 
   const send = async () => {
-    setSending(true);
-    await sendEmail({ to: recipients.map(r => r.email), subject, html });
-    setSending(false); setSent(true);
-    setTimeout(onClose, 1000);
+    setSending(true); setFail(false);
+    const ok = await sendEmail({ to: recipients.map(r => r.email), subject, html });
+    setSending(false);
+    if (ok) { setSent(true); setTimeout(onClose, 1000); }
+    else setFail(true);
   };
 
   return (
@@ -1510,9 +1552,11 @@ function NotifyModal({ kind, game, changes = [], recipients = [], onClose }) {
         ))}
       </div>
 
+      {fail && <div style={{ color:C.red, fontSize:13, marginBottom:10 }}>
+        The email didn't go through. You can retry, or skip and contact people directly.</div>}
       <div style={{ display:"flex", gap:10 }}>
         <Btn onClick={send} full disabled={sending || sent || recipients.length === 0}>
-          {sent ? "Sent ✓" : sending ? "Sending…" : `Send notification`}
+          {sent ? "Sent ✓" : sending ? "Sending…" : fail ? "Retry send" : `Send notification`}
         </Btn>
         <Btn onClick={onClose} outline disabled={sending}>Skip</Btn>
       </div>
