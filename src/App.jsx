@@ -85,6 +85,20 @@ function gameRecipients(game, teams = [], users = []) {
        .forEach(u => add(u.name, u.email, "League"));
   return out;
 }
+function practiceRecipients(practice, teams = [], users = []) {
+  const out = [], seen = new Set();
+  const add = (name, email, role) => {
+    const e = String(email || "").trim();
+    if (!e || seen.has(e.toLowerCase())) return;
+    seen.add(e.toLowerCase());
+    out.push({ name: name || "—", email: e, role });
+  };
+  const team = teams.find(t => t.id === practice.teamId);
+  if (team) add(team.coachName, team.coachEmail, `Coach · ${team.name}`);
+  users.filter(u => u.role === "admin" || u.role === "scheduler")
+       .forEach(u => add(u.name, u.email, "League"));
+  return out;
+}
 function gameChanges(oldG, newG) {
   const ch = [];
   if (oldG.date !== newG.date)       ch.push({ field: "Date",  from: oldG.date || "—",      to: newG.date || "—" });
@@ -93,28 +107,71 @@ function gameChanges(oldG, newG) {
   return ch;
 }
 function buildAlertEmail(kind, game, changes = []) {
-  const vs    = `${game.homeTeamName || "TBD"} vs ${game.awayTeamName || "TBD"}`;
+  // Optional hosted logo: upload crest.png to your site's /public folder and
+  // set this to its full URL (e.g. "https://your-app.vercel.app/crest.png").
+  // Left empty, emails use the text-branded header (renders everywhere).
+  const LOGO_URL = "";
+
+  const vs    = game._practice ? `${game.teamName || "Team"} — Practice`
+              : `${game.homeTeamName || "TBD"} vs ${game.awayTeamName || "TBD"}`;
   const when  = `${game.date || "TBD"}${game.time ? ` at ${game.time}` : ""}`;
   const where = game.fieldName || "TBD";
-  const head  = kind === "new" ? "New game scheduled"
-              : kind === "cancel" ? "Game cancelled" : "Game schedule change";
-  let body = `<p style="font-size:16px"><strong>${vs}</strong>${game.ageGroup ? ` &middot; ${game.ageGroup}` : ""}</p>`;
+  const Noun  = game._practice ? "Practice" : "Game";
+  const head  = kind === "new" ? `New ${Noun.toLowerCase()} scheduled`
+              : kind === "cancel" ? `${Noun} cancelled` : `${Noun} schedule change`;
+
+  const row = (label, value) => `
+    <tr><td style="padding:6px 0;font-size:13px;color:#938C90;width:88px">${label}</td>
+        <td style="padding:6px 0;font-size:14px;color:#231F20;font-weight:600">${value}</td></tr>`;
+
+  let middle = "";
   if (kind === "cancel") {
-    body += `<p>This game has been <strong>cancelled</strong>.</p><p>Was: ${when} &middot; ${where}</p>`;
+    middle = `<p style="margin:0 0 14px;font-size:15px;color:#231F20">
+        This ${Noun.toLowerCase()} has been <strong style="color:#D02350">cancelled</strong>.</p>
+      <table cellpadding="0" cellspacing="0" style="width:100%">${row("Was", `${when} &middot; ${where}`)}</table>`;
   } else if (kind === "new") {
-    body += `<p>A game has been added to the schedule:</p><p><strong>${when}</strong> &middot; ${where}</p>`;
+    middle = `<table cellpadding="0" cellspacing="0" style="width:100%">
+        ${row("When", when)}${row("Where", where)}${game.ageGroup ? row("Age", game.ageGroup) : ""}</table>`;
   } else {
-    body += `<p>The following changed:</p><ul>` +
-      changes.map(c => `<li><strong>${c.field}:</strong> ${c.from} &rarr; ${c.to}</li>`).join("") +
-      `</ul><p>Current details: <strong>${when}</strong> &middot; ${where}</p>`;
+    middle = `<table cellpadding="0" cellspacing="0" style="width:100%;margin-bottom:12px">` +
+      changes.map(c => `
+        <tr><td style="padding:7px 0;font-size:13px;color:#938C90;width:88px">${c.field}</td>
+            <td style="padding:7px 0;font-size:14px">
+              <span style="color:#938C90;text-decoration:line-through">${c.from}</span>
+              &nbsp;&rarr;&nbsp;<strong style="color:#D02350">${c.to}</strong></td></tr>`).join("") +
+      `</table>
+      <div style="border-top:1px solid #ECEEF3;padding-top:12px">
+        <table cellpadding="0" cellspacing="0" style="width:100%">
+          ${row("Now", `${when} &middot; ${where}`)}</table></div>`;
   }
-  return {
-    subject: `${head}: ${vs}${game.date ? ` (${game.date})` : ""}`,
-    html: `<div style="font-family:sans-serif;color:#231F20">
-      <h2 style="color:#D02350;margin:0 0 12px">${head}</h2>${body}
-      <p style="color:#999;font-size:12px;margin-top:20px">Cardinal Soccer Club &middot; automated scheduling notice</p></div>`,
-  };
+
+  const logo = LOGO_URL
+    ? `<img src="${LOGO_URL}" width="44" height="44" alt="" style="display:block;margin:0 auto 8px">`
+    : "";
+
+  const html = `
+  <div style="background:#F4F6F9;padding:28px 12px;font-family:Arial,Helvetica,sans-serif">
+    <table cellpadding="0" cellspacing="0" align="center" style="width:100%;max-width:560px;margin:0 auto">
+      <tr><td style="background:#D02350;border-radius:14px 14px 0 0;padding:22px 28px;text-align:center">
+        ${logo}
+        <div style="color:#ffffff;font-size:19px;font-weight:bold;letter-spacing:2px">CARDINAL SOCCER CLUB</div>
+        <div style="color:#F7C3D2;font-size:11px;letter-spacing:2px;margin-top:3px">SCHEDULE NOTICE</div>
+      </td></tr>
+      <tr><td style="background:#ffffff;padding:26px 28px;border:1px solid #ECEEF3;border-top:none;border-radius:0 0 14px 14px">
+        <div style="font-size:12px;font-weight:bold;letter-spacing:1.5px;color:#D02350;text-transform:uppercase;margin-bottom:6px">${head}</div>
+        <div style="font-size:19px;font-weight:bold;color:#231F20;margin-bottom:16px">${vs}${game.ageGroup && !game._practice ? ` &middot; ${game.ageGroup}` : ""}</div>
+        ${middle}
+      </td></tr>
+      <tr><td style="padding:16px 10px;text-align:center;color:#938C90;font-size:11px;line-height:1.6">
+        Automated notice from Cardinal Soccer Club scheduling.<br>
+        Questions? Reply to this email or contact your league scheduler.
+      </td></tr>
+    </table>
+  </div>`;
+
+  return { subject: `${head}: ${vs}${game.date ? ` (${game.date})` : ""}`, html };
 }
+
 
 /* ─── ROW MAPPERS  (JS camelCase ↔ Postgres snake_case) ──── */
 const mapLeague = {
@@ -1508,8 +1565,9 @@ function NotifyModal({ kind, game, changes = [], recipients = [], onClose }) {
   const [sent, setSent]       = useState(false);
   const [fail, setFail]       = useState(false);
   const { subject, html }     = buildAlertEmail(kind, game, changes);
-  const vs    = `${game.homeTeamName || "TBD"} vs ${game.awayTeamName || "TBD"}`;
-  const title = kind === "new" ? "Notify about new game"
+  const vs    = game._practice ? `${game.teamName || "Team"} — Practice`
+              : `${game.homeTeamName || "TBD"} vs ${game.awayTeamName || "TBD"}`;
+  const title = kind === "new" ? (game._practice ? "Notify about new practice" : "Notify about new game")
               : kind === "cancel" ? "Notify about cancellation" : "Notify about this change";
 
   const send = async () => {
@@ -1652,7 +1710,10 @@ function ScheduleViewer({ games, practices = [], blocked = [], fields = [], team
           if (recipients.length) setNotify({ kind:"cancel", game:x, changes:[], recipients });
           return;
         }
-        return upPractices(practices.filter(p=>p.id!==x.id));
+        await upPractices(practices.filter(p=>p.id!==x.id));
+        const pRec = practiceRecipients(x, teams, users);
+        if (pRec.length) setNotify({ kind:"cancel", game:{ ...x, _practice:true }, changes:[], recipients:pRec });
+        return;
       },
     });
   };
@@ -1663,8 +1724,18 @@ function ScheduleViewer({ games, practices = [], blocked = [], fields = [], team
     const practice = { ...p, id: p.id || uid(), leagueId: activeLeagueId,
       teamName: team?.name || p.teamName || "", coachName: team?.coachName || "",
       ageGroup: team?.ageGroup || p.ageGroup || "" };
+    const old = p.id ? practices.find(x => x.id === p.id) : null;
     await upPractices(p.id ? practices.map(x => x.id===p.id ? practice : x) : [...practices, practice]);
     setPracticeModal(null);
+    const recipients = practiceRecipients(practice, teams, users);
+    if (recipients.length) {
+      const flagged = { ...practice, _practice: true };
+      if (!old) setNotify({ kind:"new", game: flagged, changes: [], recipients });
+      else {
+        const changes = gameChanges(old, practice);
+        if (changes.length) setNotify({ kind:"change", game: flagged, changes, recipients });
+      }
+    }
   };
 
   const saveGame = async (g) => {
