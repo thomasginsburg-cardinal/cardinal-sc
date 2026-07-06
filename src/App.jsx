@@ -70,16 +70,17 @@ function SaveErrorBanner() {
    Who to notify when a game changes, what changed, and the email body. */
 function gameRecipients(game, teams = [], users = []) {
   const out = [], seen = new Set();
-  const add = (name, email, role) => {
+  const add = (name, email, role, flagMissing) => {
     const e = String(email || "").trim();
-    if (!e || seen.has(e.toLowerCase())) return;
+    if (!e) { if (flagMissing) out.push({ name: name || "—", email:"", role, missing:true }); return; }
+    if (seen.has(e.toLowerCase())) return;
     seen.add(e.toLowerCase());
     out.push({ name: name || "—", email: e, role });
   };
   const home = teams.find(t => t.id === game.homeTeamId);
-  if (home) add(home.coachName, home.coachEmail, `Coach · ${home.name}`);
+  if (home) add(home.coachName, home.coachEmail, `Coach · ${home.name}`, true);
   const away = teams.find(t => t.id === game.awayTeamId);
-  if (away) add(away.coachName, away.coachEmail, `Coach · ${away.name}`);
+  if (away) add(away.coachName, away.coachEmail, `Coach · ${away.name}`, true);
   users.filter(u => u.role === "referee").forEach(u => add(u.name, u.email, "Referee Assigner"));
   users.filter(u => u.role === "admin" || u.role === "scheduler")
        .forEach(u => add(u.name, u.email, "League"));
@@ -87,18 +88,91 @@ function gameRecipients(game, teams = [], users = []) {
 }
 function practiceRecipients(practice, teams = [], users = []) {
   const out = [], seen = new Set();
-  const add = (name, email, role) => {
+  const add = (name, email, role, flagMissing) => {
     const e = String(email || "").trim();
-    if (!e || seen.has(e.toLowerCase())) return;
+    if (!e) { if (flagMissing) out.push({ name: name || "—", email:"", role, missing:true }); return; }
+    if (seen.has(e.toLowerCase())) return;
     seen.add(e.toLowerCase());
     out.push({ name: name || "—", email: e, role });
   };
   const team = teams.find(t => t.id === practice.teamId);
-  if (team) add(team.coachName, team.coachEmail, `Coach · ${team.name}`);
+  if (team) add(team.coachName, team.coachEmail, `Coach · ${team.name}`, true);
   users.filter(u => u.role === "admin" || u.role === "scheduler")
        .forEach(u => add(u.name, u.email, "League"));
   return out;
 }
+/* Find existing bookings that clash with a candidate slot on a field+date.
+   durMin: assumed length of the candidate if it has no end time. */
+function findFieldConflicts({ fieldId, date, time, endTime, excludeGameId }, games = [], practices = [], blocked = [], durMin = 90) {
+  const s = timeToMin(time);
+  const e = endTime ? timeToMin(endTime) : (s >= 0 ? s + durMin : -1);
+  const hit = (bs, be) => s >= 0 && bs >= 0 && s < be && bs < e;
+  const out = [];
+  games.forEach(g => {
+    if (g.id === excludeGameId || g.date !== date || g.fieldId !== fieldId) return;
+    const bs = timeToMin(g.time), be = g.endTime ? timeToMin(g.endTime) : (bs >= 0 ? bs + 90 : -1);
+    if (hit(bs, be)) out.push(`${g.time || "?"} game: ${g.homeTeamName || "?"} vs ${g.awayTeamName || "?"}`);
+  });
+  practices.forEach(p => {
+    if (p.date !== date || p.fieldId !== fieldId) return;
+    const bs = timeToMin(p.time);
+    if (hit(bs, bs >= 0 ? bs + 60 : -1)) out.push(`${p.time || "?"} practice: ${p.teamName || "Team"}`);
+  });
+  blocked.forEach(b => {
+    if (b.date !== date || b.fieldId !== fieldId) return;
+    const bs = b.startTime ? timeToMin(b.startTime) : 0, be = b.endTime ? timeToMin(b.endTime) : 1440;
+    if (hit(bs, be)) out.push(`blocked${b.startTime ? ` ${b.startTime}` : " all day"}: ${b.reason || ""}`);
+  });
+  return out;
+}
+
+/* When field blocks are created, find affected bookings, recipients, and
+   build the "field unavailable" notice for the confirm-first modal. */
+function blockNotify(entries, games, practices, teams, users, fields) {
+  const s0 = en => en.startTime ? timeToMin(en.startTime) : 0;
+  const e0 = en => en.endTime ? timeToMin(en.endTime) : 1440;
+  const affG = [], affP = [];
+  entries.forEach(en => {
+    games.forEach(g => {
+      if (g.fieldId !== en.fieldId || g.date !== en.date) return;
+      const bs = timeToMin(g.time), be = g.endTime ? timeToMin(g.endTime) : (bs >= 0 ? bs + 90 : -1);
+      if (bs >= 0 && bs < e0(en) && s0(en) < be) affG.push(g);
+    });
+    practices.forEach(p => {
+      if (p.fieldId !== en.fieldId || p.date !== en.date) return;
+      const bs = timeToMin(p.time);
+      if (bs >= 0 && bs < e0(en) && s0(en) < bs + 60) affP.push(p);
+    });
+  });
+  if (!affG.length && !affP.length) return null;
+  const out = [], seen = new Set();
+  const push = r => { const k = (r.email || r.name).toLowerCase(); if (seen.has(k)) return; seen.add(k); out.push(r); };
+  affG.forEach(g => gameRecipients(g, teams, users).forEach(push));
+  affP.forEach(p => practiceRecipients(p, teams, users).forEach(push));
+  const f = fields.find(x => x.id === entries[0].fieldId);
+  const dates = [...new Set(entries.map(en => en.date))];
+  const windowTxt = entries[0].startTime ? `${entries[0].startTime}–${entries[0].endTime || ""}` : "all day";
+  const reason = entries[0].reason || entries[0].eventType || "";
+  const li = (when, what) => `<tr><td style="padding:5px 0;font-size:13px;color:#938C90;width:120px">${when}</td>
+    <td style="padding:5px 0;font-size:14px;color:#231F20;font-weight:600">${what}</td></tr>`;
+  const list = [
+    ...affG.map(g => li(`${g.date} ${g.time || ""}`, `${g.homeTeamName || "?"} vs ${g.awayTeamName || "?"}`)),
+    ...affP.map(p => li(`${p.date} ${p.time || ""}`, `${p.teamName || "Team"} practice`)),
+  ].join("");
+  const subject = `Field unavailable: ${f?.name || "Field"} (${dates.join(", ")})`;
+  const html = cscEmailBrand("Field unavailable", `
+    <div style="font-size:19px;font-weight:bold;color:#231F20;margin-bottom:6px">${f?.name || "Field"}</div>
+    <p style="margin:0 0 14px;color:#231F20;font-size:14px">${dates.join(", ")} &middot; ${windowTxt}${reason ? ` &mdash; ${reason}` : ""}</p>
+    <p style="margin:0 0 8px;color:#938C90;font-size:12px;font-weight:bold;letter-spacing:1px">YOUR AFFECTED EVENTS</p>
+    <table cellpadding="0" cellspacing="0" style="width:100%">${list}</table>
+    <p style="margin-top:14px;color:#5A5358;font-size:13px">Your league scheduler will follow up with new times.</p>`);
+  return { recipients: out,
+    custom: { title: "Field blocked — notify affected",
+      headline: `${f?.name || "Field"} unavailable`,
+      subline: `${dates.join(", ")} · ${windowTxt}${reason ? ` · ${reason}` : ""} · affects ${affG.length + affP.length} event${affG.length + affP.length > 1 ? "s" : ""}`,
+      email: { subject, html } } };
+}
+
 function gameChanges(oldG, newG) {
   const ch = [];
   if (oldG.date !== newG.date)       ch.push({ field: "Date",  from: oldG.date || "—",      to: newG.date || "—" });
@@ -1183,7 +1257,8 @@ function ChangePinModal({ user, users, upUsers, onClose }) {
 /* ═══════════════════════════════════════════════════════════
    FIELDS MANAGER
 ═══════════════════════════════════════════════════════════ */
-function FieldsManager({ fields, blocked, games, practices = [], upFields, upBlocked, activeLeague }) {
+function FieldsManager({ fields, blocked, games, practices = [], teams = [], users = [], upFields, upBlocked, activeLeague }) {
+  const [blockAlert, setBlockAlert] = useState(null);
   const [modal,     setModal]    = useState(null);
   const [blockFor,  setBlockFor] = useState(null);
   const [blockV,    setBlockV]   = useState({ date:"", type:"full", startTime:"", endTime:"", reason:"" });
@@ -1215,6 +1290,8 @@ function FieldsManager({ fields, blocked, games, practices = [], upFields, upBlo
     if (blockV.type==="window" && (!blockV.startTime || !blockV.endTime)) return;
     const entry = { id:uid(), fieldId:blockFor, ...blockV };
     await upBlocked([...blocked, entry]);
+    const bn = blockNotify([entry], games, practices, teams, users, fields);
+    if (bn) setBlockAlert(bn);
     setBlockFor(null);
     setBlockV({ date:"", type:"full", startTime:"", endTime:"", reason:"" });
   };
@@ -1241,6 +1318,8 @@ function FieldsManager({ fields, blocked, games, practices = [], upFields, upBlo
         .filter(b => b.fieldId && !existingKeys.has(`${b.fieldId}|${b.date}|${b.startTime}|${b.reason}`));
       await upFields(mergedFields);
       await upBlocked([...blocked, ...newBlocked]);
+      const bn = blockNotify(newBlocked, games, practices, teams, users, fields);
+      if (bn) setBlockAlert(bn);
       alert(`✅ Imported ${newFields.length} new fields and ${newBlocked.length} schedule entries.`);
     } catch (err) {
       alert("❌ Import failed: " + err.message);
@@ -1499,10 +1578,11 @@ function FieldsManager({ fields, blocked, games, practices = [], upFields, upBlo
       )}
 
       <ConfirmModal confirm={confirm} onClose={() => setConfirm(null)} />
+
+      {blockAlert && <NotifyModal kind="cancel" recipients={blockAlert.recipients} custom={blockAlert.custom} onClose={() => setBlockAlert(null)} />}
     </div>
   );
 }
-
 function FieldForm({ initial, onSave, onClose, activeLeague }) {
   const ALL_TYPES = ["4v4","7v7","9v9","11v11"];
   const isFutsal  = activeLeague?.sport === "futsal";
@@ -1570,19 +1650,21 @@ function FieldForm({ initial, onSave, onClose, activeLeague }) {
 /* ═══════════════════════════════════════════════════════════
    SCHEDULE VIEWER  — Calendar + Day Detail + List
 ═══════════════════════════════════════════════════════════ */
-function NotifyModal({ kind, game, changes = [], recipients = [], onClose }) {
+function NotifyModal({ kind, game = {}, changes = [], recipients = [], custom, onClose }) {
+  const reachable = recipients.filter(r => !r.missing);
   const [sending, setSending] = useState(false);
   const [sent, setSent]       = useState(false);
   const [fail, setFail]       = useState(false);
-  const { subject, html }     = buildAlertEmail(kind, game, changes);
-  const vs    = game._practice ? `${game.teamName || "Team"} — Practice`
-              : `${game.homeTeamName || "TBD"} vs ${game.awayTeamName || "TBD"}`;
-  const title = kind === "new" ? (game._practice ? "Notify about new practice" : "Notify about new game")
-              : kind === "cancel" ? "Notify about cancellation" : "Notify about this change";
+  const { subject, html }     = custom?.email || buildAlertEmail(kind, game, changes);
+  const vs    = custom?.headline || (game._practice ? `${game.teamName || "Team"} — Practice`
+              : `${game.homeTeamName || "TBD"} vs ${game.awayTeamName || "TBD"}`);
+  const sub   = custom?.subline || `${game.date || "TBD"}${game.time ? ` · ${game.time}` : ""} · ${game.fieldName || "TBD"}`;
+  const title = custom?.title || (kind === "new" ? (game._practice ? "Notify about new practice" : "Notify about new game")
+              : kind === "cancel" ? "Notify about cancellation" : "Notify about this change");
 
   const send = async () => {
     setSending(true); setFail(false);
-    const ok = await sendEmail({ to: recipients.map(r => r.email), subject, html });
+    const ok = await sendEmail({ to: reachable.map(r => r.email), subject, html });
     setSending(false);
     if (ok) { setSent(true); setTimeout(onClose, 1000); }
     else setFail(true);
@@ -1591,9 +1673,7 @@ function NotifyModal({ kind, game, changes = [], recipients = [], onClose }) {
   return (
     <Modal title={title} onClose={onClose}>
       <div style={{ fontSize:15, fontWeight:600, color:C.text, marginBottom:4 }}>{vs}</div>
-      <div style={{ fontSize:13, color:C.sub, marginBottom:14 }}>
-        {game.date || "TBD"}{game.time ? ` · ${game.time}` : ""} · {game.fieldName || "TBD"}
-      </div>
+      <div style={{ fontSize:13, color:C.sub, marginBottom:14 }}>{sub}</div>
 
       {kind === "change" && changes.length > 0 && (
         <div style={{ background:C.bg, borderRadius:"var(--r-sm)", padding:"12px 14px", marginBottom:16 }}>
@@ -1607,15 +1687,17 @@ function NotifyModal({ kind, game, changes = [], recipients = [], onClose }) {
         </div>
       )}
 
-      <Label>WILL NOTIFY {recipients.length} {recipients.length === 1 ? "PERSON" : "PEOPLE"}</Label>
+      <Label>WILL NOTIFY {reachable.length} {reachable.length === 1 ? "PERSON" : "PEOPLE"}</Label>
       <div style={{ marginTop:8, marginBottom:18, maxHeight:200, overflowY:"auto",
         border:`1.5px solid ${C.border}`, borderRadius:"var(--r-sm)" }}>
         {recipients.map((r, i) => (
           <div key={i} style={{ display:"flex", justifyContent:"space-between", alignItems:"center",
             padding:"9px 12px", borderBottom:i<recipients.length-1?`1px solid ${C.border}`:"none" }}>
-            <div>
+            <div style={{ opacity: r.missing ? 0.55 : 1 }}>
               <div style={{ fontSize:13.5, fontWeight:600, color:C.text }}>{r.name}</div>
-              <div style={{ fontSize:11.5, color:C.muted }}>{r.email}</div>
+              <div style={{ fontSize:11.5, color: r.missing ? C.red : C.muted, fontStyle: r.missing ? "italic" : "normal" }}>
+                {r.missing ? "no email on file — contact directly" : r.email}
+              </div>
             </div>
             <span className="csc-tag" style={{ fontSize:10.5 }}>{r.role}</span>
           </div>
@@ -1625,7 +1707,7 @@ function NotifyModal({ kind, game, changes = [], recipients = [], onClose }) {
       {fail && <div style={{ color:C.red, fontSize:13, marginBottom:10 }}>
         The email didn't go through. You can retry, or skip and contact people directly.</div>}
       <div style={{ display:"flex", gap:10 }}>
-        <Btn onClick={send} full disabled={sending || sent || recipients.length === 0}>
+        <Btn onClick={send} full disabled={sending || sent || reachable.length === 0}>
           {sent ? "Sent ✓" : sending ? "Sending…" : fail ? "Retry send" : `Send notification`}
         </Btn>
         <Btn onClick={onClose} outline disabled={sending}>Skip</Btn>
@@ -2120,6 +2202,7 @@ function ScheduleViewer({ games, practices = [], blocked = [], fields = [], team
       {gameModal !== null && (
         <Modal title={gameModal.id ? "Edit Game" : "Add Game"} onClose={() => setGameModal(null)}>
           <GameForm initial={gameModal} teams={teams} fields={fields}
+            games={games} practices={practices} blocked={blocked}
             activeLeague={activeLeague} onSave={saveGame} onClose={() => setGameModal(null)} />
         </Modal>
       )}
@@ -2138,7 +2221,7 @@ function ScheduleViewer({ games, practices = [], blocked = [], fields = [], team
 
 /* Manual single-game entry — used for Travel/City teams whose games
    aren't generated, but still need to occupy field time. */
-function GameForm({ initial, teams, fields, activeLeague, onSave, onClose }) {
+function GameForm({ initial, teams, fields, activeLeague, games = [], practices = [], blocked = [], onSave, onClose }) {
   const ageGroups = activeLeague?.ageGroups || [];
   const [v, setV] = useState({
     date:"", time:"", endTime:"",
@@ -2191,6 +2274,41 @@ function GameForm({ initial, teams, fields, activeLeague, onSave, onClose }) {
         ))}
         <span style={{ fontSize:11, color:C.muted }}>or set End directly</span>
       </div>
+
+      {(() => {   /* live double-booking check for the chosen field + date */
+        if (!v.date || !v.fieldId) return null;
+        const s = timeToMin(v.time);
+        const e = v.endTime ? timeToMin(v.endTime) : (s >= 0 ? s + 60 : -1);
+        const overlaps = (bs, be) => s >= 0 && bs >= 0 && s < be && bs < e;
+        const items = [
+          ...games.filter(g => g.id !== v.id && g.date === v.date && g.fieldId === v.fieldId)
+            .map(g => { const bs = timeToMin(g.time), be = g.endTime ? timeToMin(g.endTime) : (bs >= 0 ? bs + 60 : -1);
+              return { label:`${g.homeTeamName || "?"} vs ${g.awayTeamName || "?"}`,
+                       when:`${g.time || "?"}${g.endTime ? `–${g.endTime}` : ""}`, hit: overlaps(bs, be) }; }),
+          ...practices.filter(p => p.date === v.date && p.fieldId === v.fieldId)
+            .map(p => { const bs = timeToMin(p.time);
+              return { label:`${p.teamName || "Team"} practice`, when: p.time || "?", hit: overlaps(bs, bs >= 0 ? bs + 60 : -1) }; }),
+          ...blocked.filter(b => b.date === v.date && b.fieldId === v.fieldId)
+            .map(b => { const bs = b.startTime ? timeToMin(b.startTime) : 0, be = b.endTime ? timeToMin(b.endTime) : 1440;
+              return { label: b.reason || "Field blocked", when: b.startTime ? `${b.startTime}–${b.endTime || ""}` : "all day", hit: overlaps(bs, be) }; }),
+        ];
+        if (!items.length) return null;
+        const hits = items.some(i => i.hit);
+        return (
+          <div style={{ background: hits ? "#FDF0F4" : "#FFF8E6",
+            border: `1.5px solid ${hits ? "#D02350" : "#F59E0B"}`,
+            borderRadius: "var(--r-sm)", padding: "10px 12px", fontSize: 12.5 }}>
+            <div style={{ fontWeight: 700, color: hits ? "#D02350" : "#92400E", marginBottom: 4 }}>
+              {hits ? "⚠ Time conflict on this field" : "This field already has bookings that day"}
+            </div>
+            {items.map((i, ix) => (
+              <div key={ix} style={{ color: i.hit ? "#D02350" : C.sub, fontWeight: i.hit ? 600 : 400 }}>
+                {i.when} — {i.label}
+              </div>
+            ))}
+          </div>
+        );
+      })()}
 
       <div>
         <Label>HOME TEAM</Label>
@@ -2261,7 +2379,7 @@ function from24(hhmm) {
 /* ═══════════════════════════════════════════════════════════
    SCHEDULE GENERATOR
 ═══════════════════════════════════════════════════════════ */
-function ScheduleGenerator({ teams, fields, games, upGames, onDone, activeLeague, activeLeagueId }) {
+function ScheduleGenerator({ teams, fields, games, practices = [], blocked = [], upGames, onDone, activeLeague, activeLeagueId }) {
   const leagueAGs = activeLeague?.ageGroups || AGE_GROUPS;
   const fmtMap    = getFormatMap(activeLeague);
 
@@ -2336,7 +2454,22 @@ function ScheduleGenerator({ teams, fields, games, upGames, onDone, activeLeague
     setPreview(newGames);
   };
 
+  const [conflictAck, setConflictAck] = useState(false);
   const confirm = async () => {
+    if (!conflictAck) {
+      const clashes = [];
+      preview.forEach(g => {
+        const c = findFieldConflicts(g, games, practices, blocked);
+        if (c.length) clashes.push(`${g.date} ${g.time} on ${fields.find(f=>f.id===g.fieldId)?.name || "field"} — ${c[0]}`);
+      });
+      if (clashes.length) {
+        setConflictAck(true);
+        setErr(`⚠ ${clashes.length} generated game${clashes.length>1?"s":""} clash with existing bookings (games, practices, or blocks): ` +
+          clashes.slice(0,3).join(" · ") + (clashes.length>3 ? ` · +${clashes.length-3} more` : "") +
+          ". Adjust dates/slots/fields, or click Save again to create them anyway.");
+        return;
+      }
+    }
     await upGames([...games, ...preview]);
     setSaved(true);
     setTimeout(onDone, 1200);
@@ -2814,9 +2947,16 @@ function PracticesAdmin({ practices, teams, fields, upPractices }) {
       title: "Remove Practice",
       detail: `${p.teamName||"Practice"}`,
       sub: `${fmtDate(p.date)}${p.time?` · ${fmtTime(p.time)}`:""}`,
-      message: "This removes the practice from the schedule. This can't be undone.",
+      message: "This removes the practice from the schedule and emails the coach a cancellation notice. This can't be undone.",
       confirmLabel: "Yes, remove practice",
-      onConfirm: () => upPractices(practices.filter(x => x.id!==p.id)),
+      onConfirm: async () => {
+        await upPractices(practices.filter(x => x.id!==p.id));
+        const team = teams.find(tm => tm.id === p.teamId);
+        if (team?.coachEmail) {
+          const { subject, html } = buildAlertEmail("cancel", { ...p, _practice: true });
+          sendEmail({ to: team.coachEmail, subject, html });
+        }
+      },
     });
   };
 
@@ -2942,9 +3082,13 @@ function PracticesCoach({ user, team, practices, allPractices, fields, blocked, 
       title: "Delete Practice",
       detail: p.fieldName || "Practice",
       sub: `${fmtDate(p.date)}${p.time?` · ${fmtTime(p.time)}`:""}`,
-      message: "This removes the confirmed practice. This can't be undone.",
+      message: "This removes the confirmed practice and notifies your scheduler. This can't be undone.",
       confirmLabel: "Yes, delete practice",
-      onConfirm: () => upPractices(allPractices.filter(x => x.id !== p.id)),
+      onConfirm: async () => {
+        await upPractices(allPractices.filter(x => x.id !== p.id));
+        const { subject, html } = buildAlertEmail("cancel", { ...p, _practice: true });
+        sendEmail({ to: SCHED_EMAIL, subject, html });
+      },
     });
   };
 
@@ -4675,7 +4819,7 @@ function SchedulerDashboard({ user, fields, blocked, games, practices, requests,
         {tab==="requests" && (
           <SchedulerRequests
             requests={requests} fields={fields} games={games} practices={practices}
-            upRequests={upRequests} upPractices={upPractices} />
+            blocked={blocked} upRequests={upRequests} upPractices={upPractices} />
         )}
         {tab==="calendar" && (
           <FieldCalendarView fields={fields} blocked={blocked} games={games} practices={practices}
@@ -4687,7 +4831,7 @@ function SchedulerDashboard({ user, fields, blocked, games, practices, requests,
 }
 
 /* ─── SCHEDULER REQUESTS PANEL ───────────────────────────── */
-function SchedulerRequests({ requests, fields, games, practices, upRequests, upPractices }) {
+function SchedulerRequests({ requests, fields, games, practices, blocked = [], upRequests, upPractices }) {
   const [filter,  setFilter]  = useState("pending");
   const [modal,   setModal]   = useState(null);
 
@@ -4708,7 +4852,17 @@ function SchedulerRequests({ requests, fields, games, practices, upRequests, upP
     });
     await upRequests(updated);
 
-    // If approved: create a practice entry
+    // If approved: re-check the slot NOW (it may have been booked since the
+    // coach submitted). Conflicts abort the approval so nothing double-books.
+    if (decision === "approved") {
+      const clash = findFieldConflicts(
+        { fieldId: req.fieldId, date: req.date, time: req.startTime, endTime: req.endTime },
+        games, practices, blocked, 60);
+      if (clash.length) {
+        reportSaveError(`Can't approve — ${req.fieldName} already has ${clash[0]} on ${req.date}. Suggest an alternative time instead.`);
+        return;
+      }
+    }
     if (decision === "approved") {
       const practice = {
         id:        uid(),
