@@ -106,6 +106,32 @@ function gameChanges(oldG, newG) {
   if (oldG.fieldId !== newG.fieldId) ch.push({ field: "Field", from: oldG.fieldName || "—", to: newG.fieldName || "—" });
   return ch;
 }
+/* Shared branded email shell — every outgoing email uses this chrome. */
+function cscEmailBrand(head, inner) {
+  const LOGO_URL = "";   // optional hosted crest (see note in buildAlertEmail)
+  const logo = LOGO_URL
+    ? `<img src="${LOGO_URL}" width="44" height="44" alt="" style="display:block;margin:0 auto 8px">`
+    : "";
+  return `
+  <div style="background:#F4F6F9;padding:28px 12px;font-family:Arial,Helvetica,sans-serif">
+    <table cellpadding="0" cellspacing="0" align="center" style="width:100%;max-width:560px;margin:0 auto">
+      <tr><td style="background:#D02350;border-radius:14px 14px 0 0;padding:22px 28px;text-align:center">
+        ${logo}
+        <div style="color:#ffffff;font-size:19px;font-weight:bold;letter-spacing:2px">CARDINAL SOCCER CLUB</div>
+        <div style="color:#F7C3D2;font-size:11px;letter-spacing:2px;margin-top:3px">SCHEDULE NOTICE</div>
+      </td></tr>
+      <tr><td style="background:#ffffff;padding:26px 28px;border:1px solid #ECEEF3;border-top:none;border-radius:0 0 14px 14px">
+        <div style="font-size:12px;font-weight:bold;letter-spacing:1.5px;color:#D02350;text-transform:uppercase;margin-bottom:10px">${head}</div>
+        ${inner}
+      </td></tr>
+      <tr><td style="padding:16px 10px;text-align:center;color:#938C90;font-size:11px;line-height:1.6">
+        Automated notice from Cardinal Soccer Club scheduling.<br>
+        Questions? Reply to this email or contact your league scheduler.
+      </td></tr>
+    </table>
+  </div>`;
+}
+
 function buildAlertEmail(kind, game, changes = []) {
   // Optional hosted logo: upload crest.png to your site's /public folder and
   // set this to its full URL (e.g. "https://your-app.vercel.app/crest.png").
@@ -149,25 +175,9 @@ function buildAlertEmail(kind, game, changes = []) {
     ? `<img src="${LOGO_URL}" width="44" height="44" alt="" style="display:block;margin:0 auto 8px">`
     : "";
 
-  const html = `
-  <div style="background:#F4F6F9;padding:28px 12px;font-family:Arial,Helvetica,sans-serif">
-    <table cellpadding="0" cellspacing="0" align="center" style="width:100%;max-width:560px;margin:0 auto">
-      <tr><td style="background:#D02350;border-radius:14px 14px 0 0;padding:22px 28px;text-align:center">
-        ${logo}
-        <div style="color:#ffffff;font-size:19px;font-weight:bold;letter-spacing:2px">CARDINAL SOCCER CLUB</div>
-        <div style="color:#F7C3D2;font-size:11px;letter-spacing:2px;margin-top:3px">SCHEDULE NOTICE</div>
-      </td></tr>
-      <tr><td style="background:#ffffff;padding:26px 28px;border:1px solid #ECEEF3;border-top:none;border-radius:0 0 14px 14px">
-        <div style="font-size:12px;font-weight:bold;letter-spacing:1.5px;color:#D02350;text-transform:uppercase;margin-bottom:6px">${head}</div>
-        <div style="font-size:19px;font-weight:bold;color:#231F20;margin-bottom:16px">${vs}${game.ageGroup && !game._practice ? ` &middot; ${game.ageGroup}` : ""}</div>
-        ${middle}
-      </td></tr>
-      <tr><td style="padding:16px 10px;text-align:center;color:#938C90;font-size:11px;line-height:1.6">
-        Automated notice from Cardinal Soccer Club scheduling.<br>
-        Questions? Reply to this email or contact your league scheduler.
-      </td></tr>
-    </table>
-  </div>`;
+  const html = cscEmailBrand(head,
+    `<div style="font-size:19px;font-weight:bold;color:#231F20;margin-bottom:16px">${vs}${game.ageGroup && !game._practice ? ` &middot; ${game.ageGroup}` : ""}</div>
+    ${middle}`);
 
   return { subject: `${head}: ${vs}${game.date ? ` (${game.date})` : ""}`, html };
 }
@@ -2903,16 +2913,15 @@ function PracticesCoach({ user, team, practices, allPractices, fields, blocked, 
     await sendEmail({
       to: SCHED_EMAIL,
       subject: `New Practice Request — ${full.teamName}`,
-      html: `
-        <h2>New Field Practice Request</h2>
+      html: cscEmailBrand("New practice request", `
         <p><strong>Team:</strong> ${full.teamName} (${full.ageGroup})</p>
         <p><strong>Coach:</strong> ${full.coachName}</p>
         <p><strong>Requested Field:</strong> ${full.fieldName}</p>
         <p><strong>Date:</strong> ${new Date(full.date+"T12:00:00").toLocaleDateString("en-US",{weekday:"long",month:"long",day:"numeric",year:"numeric"})}</p>
         <p><strong>Time:</strong> ${fmtTime(full.startTime)} – ${fmtTime(full.endTime)}</p>
         ${full.notes ? `<p><strong>Notes:</strong> ${full.notes}</p>` : ""}
-        <p><a href="${window.location.origin}">Log in to review →</a></p>
-      `,
+        <p><a href="${window.location.origin}" style="color:#D02350;font-weight:bold">Log in to review &rarr;</a></p>
+      `),
     });
     setModal(null);
   };
@@ -4722,24 +4731,25 @@ function SchedulerRequests({ requests, fields, games, practices, upRequests, upP
           : isAlt
             ? `Alternative Suggested — ${req.teamName}`
             : `Practice Request Denied — ${req.fieldName}`,
-        html: decision==="approved" ? `
-          <h2>Your practice has been confirmed!</h2>
+        html: cscEmailBrand(
+          decision==="approved" ? "Practice confirmed"
+          : isAlt ? "Alternative time suggested" : "Practice request update",
+          decision==="approved" ? `
+          <p style="font-size:16px;color:#231F20;margin:0 0 12px"><strong>Your practice has been confirmed!</strong></p>
           <p><strong>Field:</strong> ${req.fieldName}</p>
           <p><strong>Date:</strong> ${new Date(req.date+"T12:00:00").toLocaleDateString("en-US",{weekday:"long",month:"long",day:"numeric"})}</p>
           <p><strong>Time:</strong> ${req.startTime} – ${req.endTime}</p>
           ${note ? `<p><strong>Note from scheduler:</strong> ${note}</p>` : ""}
         ` : isAlt ? `
-          <h2>An alternative time has been suggested</h2>
           <p>Your original request for <strong>${req.fieldName}</strong> on ${req.date} at ${req.startTime} was not available.</p>
           <p><strong>Suggested alternative:</strong> ${altFieldName||req.fieldName} · ${altDate||req.date} · ${altStart}–${altEnd}</p>
           ${note ? `<p><strong>Note:</strong> ${note}</p>` : ""}
           <p>Please log in to accept or submit a new request.</p>
         ` : `
-          <h2>Practice request denied</h2>
           <p>Your request for <strong>${req.fieldName}</strong> on ${req.date} at ${req.startTime} was not approved.</p>
           ${note ? `<p><strong>Reason:</strong> ${note}</p>` : ""}
-          <p><a href="${window.location.origin}">Submit a new request →</a></p>
-        `,
+          <p><a href="${window.location.origin}" style="color:#D02350;font-weight:bold">Submit a new request &rarr;</a></p>
+        `),
       });
     }
     setModal(null);
