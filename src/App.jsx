@@ -2244,7 +2244,15 @@ function GameForm({ initial, teams, fields, activeLeague, games = [], practices 
     setV(s => ({ ...s, awayTeamId:id, awayTeamName:t?.name || "" }));
   };
 
-  const valid = v.date && v.time && v.homeTeamName && v.awayTeamName && v.fieldId;
+  const [overrideBlock, setOverrideBlock] = useState(false);
+  const blockHit = !!(v.date && v.fieldId) && blocked.some(b => {
+    if (b.date !== v.date || b.fieldId !== v.fieldId) return false;
+    const s = timeToMin(v.time), e = v.endTime ? timeToMin(v.endTime) : (s >= 0 ? s + 60 : -1);
+    const bs = b.startTime ? timeToMin(b.startTime) : 0, be = b.endTime ? timeToMin(b.endTime) : 1440;
+    return s >= 0 && s < be && bs < e;
+  });
+  const valid = v.date && v.time && v.homeTeamName && v.awayTeamName && v.fieldId
+    && (!blockHit || overrideBlock);
 
   return (
     <div style={{ display:"flex", flexDirection:"column", gap:16 }}>
@@ -2274,6 +2282,16 @@ function GameForm({ initial, teams, fields, activeLeague, games = [], practices 
         ))}
         <span style={{ fontSize:11, color:C.muted }}>or set End directly</span>
       </div>
+
+      {blockHit && (
+        <label style={{ display:"flex", alignItems:"flex-start", gap:8, fontSize:13, color:C.red,
+          fontWeight:600, cursor:"pointer", background:"#FDF0F4", padding:"10px 12px",
+          borderRadius:"var(--r-sm)", border:"1.5px solid #D02350" }}>
+          <input type="checkbox" checked={overrideBlock} onChange={e => setOverrideBlock(e.target.checked)}
+            style={{ marginTop:2 }} />
+          <span>This field is <u>blocked</u> at that time. Check to schedule anyway (override the block).</span>
+        </label>
+      )}
 
       {(() => {   /* live double-booking check for the chosen field + date */
         if (!v.date || !v.fieldId) return null;
@@ -3232,7 +3250,15 @@ function PracticeForm({ initial, fields, blocked, games, allPractices, teamId, t
     setV(p => ({...p, fieldId:e.target.value, fieldName:f?.name||""}));
   };
 
-  const valid = v.date && v.time && v.fieldId && (!teams || v.teamId);
+  const [overrideBlock, setOverrideBlock] = useState(false);
+  const blockHit = !!(v.date && v.fieldId) && blocked.some(b => {
+    if (b.date !== v.date || b.fieldId !== v.fieldId) return false;
+    const s = timeToMin(v.time);
+    const bs = b.startTime ? timeToMin(b.startTime) : 0, be = b.endTime ? timeToMin(b.endTime) : 1440;
+    return s >= 0 && s < be && bs < s + 60;
+  });
+  const valid = v.date && v.time && v.fieldId && (!teams || v.teamId)
+    && (!blockHit || overrideBlock);
 
   return (
     <div style={{ display:"flex", flexDirection:"column", gap:16 }}>
@@ -3312,6 +3338,16 @@ function PracticeForm({ initial, fields, blocked, games, allPractices, teamId, t
 
       <FInput label="Notes (optional)" type="text" value={v.notes}
         onChange={set("notes")} placeholder="e.g. Bring cones, focus on passing drills" />
+
+      {blockHit && (
+        <label style={{ display:"flex", alignItems:"flex-start", gap:8, fontSize:13, color:C.red,
+          fontWeight:600, cursor:"pointer", background:"#FDF0F4", padding:"10px 12px",
+          borderRadius:"var(--r-sm)", border:"1.5px solid #D02350" }}>
+          <input type="checkbox" checked={overrideBlock} onChange={e => setOverrideBlock(e.target.checked)}
+            style={{ marginTop:2 }} />
+          <span>This field is <u>blocked</u> at that time. Check to schedule anyway (override the block).</span>
+        </label>
+      )}
 
       <div style={{ display:"flex", gap:10, marginTop:4 }}>
         <Btn onClick={() => valid && onSave(v)} full disabled={!valid}>Save Practice</Btn>
