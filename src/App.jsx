@@ -8,14 +8,7 @@ const SUPABASE_ANON_KEY = import.meta.env.VITE_SUPABASE_ANON_KEY ?? "";
 const sb = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 
 const uid = () => (crypto?.randomUUID ? crypto.randomUUID() : Math.random().toString(36).slice(2, 9) + Date.now().toString(36));
-/* Auto-generate a unique numeric PIN (avoids collisions with existing ones). */
-const genPin = (len = 4) => Array.from({ length: len }, () => Math.floor(Math.random() * 10)).join("");
-const genUniquePin = (existing = [], len = 4) => {
-  const taken = new Set(existing.filter(Boolean).map(String));
-  let p, tries = 0;
-  do { p = genPin(len); tries++; } while (taken.has(p) && tries < 100);
-  return p;
-};
+
 
 /* ─── EMAIL (Resend) ──────────────────────────────────────── */
 const SCHED_EMAIL   = "Schedule@cardinalsoccerclub.org";
@@ -33,6 +26,24 @@ async function sendEmail({ to, subject, html }) {
     console.error("[CSC] Email error:", e.message);
     reportSaveError("Notification email failed to send. Check Supabase → Edge Functions → send-email → Logs.");
     return false;
+  }
+}
+
+/* ─── SERVER-SIDE PIN SERVICE ─────────────────────────────────
+   PINs are invisible to the browser's database key. All PIN reads/writes go
+   through the admin-pins Edge Function, authorized by the signed-in PIN
+   (held in memory only, never persisted or stored in React state). */
+let ADMIN_PIN = null;
+async function adminPins(action, payload = {}) {
+  try {
+    const { data, error } = await sb.functions.invoke("admin-pins",
+      { body: { adminPin: ADMIN_PIN, action, ...payload } });
+    if (error) throw new Error(error.message);
+    if (!data?.ok) throw new Error(data?.error || "PIN service error");
+    return data;
+  } catch (e) {
+    reportSaveError(`PIN action failed: ${e.message}`);
+    return null;
   }
 }
 
@@ -262,13 +273,13 @@ const mapLeague = {
   toRow:   l => ({ id:l.id, name:l.name, sport:l.sport, age_groups:l.ageGroups }),
   fromRow: r => ({ id:r.id, name:r.name, sport:r.sport, ageGroups:r.age_groups ?? [] }),
 };
-const mapUser = {
-  toRow:   u => ({ id:u.id, name:u.name, role:u.role, pin:u.pin, email:u.email??null }),
-  fromRow: r => ({ id:r.id, name:r.name, role:r.role, pin:r.pin, email:r.email??"" }),
+const mapUser = {   // NOTE: pin column is server-only (admin-pins function)
+  toRow:   u => ({ id:u.id, name:u.name, role:u.role, email:u.email??null }),
+  fromRow: r => ({ id:r.id, name:r.name, role:r.role, email:r.email??"" }),
 };
-const mapTeam = {
-  toRow:   t => ({ id:t.id, name:t.name, age_group:t.ageGroup, coach_name:t.coachName, coach_email:t.coachEmail??null, pin:t.pin, league_id:t.leagueId, crossbar_code:t.crossbarCode??null }),
-  fromRow: r => ({ id:r.id, name:r.name, ageGroup:r.age_group, coachName:r.coach_name, coachEmail:r.coach_email??"", pin:r.pin, leagueId:r.league_id, crossbarCode:r.crossbar_code??"" }),
+const mapTeam = {   // NOTE: pin column is server-only (admin-pins function)
+  toRow:   t => ({ id:t.id, name:t.name, age_group:t.ageGroup, coach_name:t.coachName, coach_email:t.coachEmail??null, league_id:t.leagueId, crossbar_code:t.crossbarCode??null }),
+  fromRow: r => ({ id:r.id, name:r.name, ageGroup:r.age_group, coachName:r.coach_name, coachEmail:r.coach_email??"", leagueId:r.league_id, crossbarCode:r.crossbar_code??"" }),
 };
 const mapLining = {
   toRow:   l => ({ id:l.id, field_id:l.fieldId, lined_at:l.linedAt, lined_by:l.linedBy??null }),
@@ -490,7 +501,7 @@ function LoginScreen({ onLogin }) {
     try {
       const { data, error: fnErr } = await sb.functions.invoke("login", { body: { pin } });
       if (fnErr) throw fnErr;
-      if (data?.ok && data.user) { onLogin(data.user); return; }
+      if (data?.ok && data.user) { ADMIN_PIN = pin; onLogin(data.user); return; }
       if (data?.reason === "locked")
         setError(`Too many tries. Try again in about ${data.minutes || 10} min.`);
       else
@@ -762,8 +773,8 @@ export default function App() {
           { data: liData },
         ] = await Promise.all([
           sb.from("leagues").select("*"),
-          sb.from("users").select("*"),
-          sb.from("teams").select("*"),
+          sb.from("users").select("id,name,role,email"),
+          sb.from("teams").select("id,name,age_group,coach_name,coach_email,league_id,crossbar_code"),
           sb.from("fields").select("*"),
           sb.from("games").select("*"),
           sb.from("blocked").select("*"),
@@ -819,8 +830,8 @@ export default function App() {
     if (!SUPABASE_URL || !SUPABASE_ANON_KEY) return;
     const wired = {
       leagues:        { map: mapLeague,   set: setLeagues   },
-      users:          { map: mapUser,     set: setUsers     },
-      teams:          { map: mapTeam,     set: setTeams     },
+      // users & teams intentionally NOT live-synced: realtime payloads would
+      // carry PIN columns over the wire. They're removed from the publication.
       fields:         { map: mapField,    set: setFields    },
       games:          { map: mapGame,     set: setGames     },
       blocked:        { map: mapBlocked,  set: setBlocked   },
@@ -1066,11 +1077,20 @@ function TeamsManager({ teams, upTeams, activeLeagueId, activeLeague }) {
     .filter(t => !search || t.name.toLowerCase().includes(search.toLowerCase()) ||
                  t.coachName.toLowerCase().includes(search.toLowerCase()));
 
-  const handleSave = async (team) => {
+  const handleSave = async (fromForm) => {
+    const { pin, ...team } = fromForm;
+    const id = team.id || uid();
     await upTeams(team.id
-      ? teams.map(t => t.id===team.id ? team : t)
-      : [...teams, { ...team, id:uid(), leagueId:activeLeagueId }]);
+      ? teams.map(t => t.id===id ? { ...t, ...team } : t)
+      : [...teams, { ...team, id, leagueId:activeLeagueId }]);
+    if (pin) await adminPins("set", { table:"teams", id, pin });
     setModal(null);
+  };
+  const [pinMap, setPinMap] = useState(null);   // id -> pin, when revealed
+  const togglePins = async () => {
+    if (pinMap) return setPinMap(null);
+    const r = await adminPins("list", { table:"teams" });
+    if (r) setPinMap(Object.fromEntries(r.pins.map(x => [x.id, x.pin])));
   };
 
   const handleDelete = (team) => {
@@ -1130,9 +1150,11 @@ function TeamsManager({ teams, upTeams, activeLeagueId, activeLeague }) {
                   </div>
                   <div style={{ marginTop:12, paddingTop:12, borderTop:`1px solid ${C.border}`,
                     display:"flex", justifyContent:"space-between", alignItems:"center" }}>
-                    <span style={{ fontSize:12, color:C.muted }}>
+                    <span style={{ fontSize:12, color:C.muted, cursor:"pointer" }} onClick={togglePins}
+                      title={pinMap ? "Hide PINs" : "Show PINs (verified with the server)"}>
                       PIN:&nbsp;<code style={{ background:C.bg, padding:"2px 7px", borderRadius:5,
-                        fontFamily:"var(--font-mono)", fontSize:13, color:C.text }}>{team.pin}</code>
+                        fontFamily:"var(--font-mono)", fontSize:13, color:pinMap ? C.text : C.muted }}>
+                        {pinMap ? (pinMap[team.id] || "—") : "•••• show"}</code>
                     </span>
                     <span style={{ fontSize:11, background:"var(--canvas)", color:"var(--ink-2)",
                       padding:"3px 9px", borderRadius:12, fontWeight:600, fontFamily:"var(--font-mono)" }}>{fmt}</span>
@@ -1148,7 +1170,7 @@ function TeamsManager({ teams, upTeams, activeLeagueId, activeLeague }) {
 
       {modal!==null && (
         <Modal title={modal.id ? "Edit Team" : "Add Team"} onClose={() => setModal(null)}>
-          <TeamForm initial={modal} ageGroups={leagueAGs} existingPins={teams.map(t => t.pin)} onSave={handleSave} onClose={() => setModal(null)} />
+          <TeamForm initial={modal} ageGroups={leagueAGs} onSave={handleSave} onClose={() => setModal(null)} />
         </Modal>
       )}
 
@@ -1157,12 +1179,12 @@ function TeamsManager({ teams, upTeams, activeLeagueId, activeLeague }) {
   );
 }
 
-function TeamForm({ initial, ageGroups, existingPins = [], onSave, onClose }) {
-  const [v, setV] = useState(() => {
-    const base = { name:"", ageGroup:ageGroups[0]||"U6", coachName:"", coachEmail:"", pin:"", ...initial };
-    if (!base.pin) base.pin = genUniquePin(existingPins);
-    return base;
-  });
+function TeamForm({ initial, ageGroups, onSave, onClose }) {
+  const [v, setV] = useState({ name:"", ageGroup:ageGroups[0]||"U6", coachName:"", coachEmail:"", pin:"", ...initial });
+  useEffect(() => {   // new team: pre-fill a server-verified unique PIN
+    if (!initial?.id) adminPins("suggest", { table:"teams", len:4 })
+      .then(r => r?.pin && setV(p => p.pin ? p : ({ ...p, pin: r.pin })));
+  }, []);
   const set = k => e => setV(p => ({...p, [k]:e.target.value}));
   const valid = v.name.trim() && v.coachName.trim() && v.pin.trim().length >= 4;
   return (
@@ -1183,11 +1205,11 @@ function TeamForm({ initial, ageGroups, existingPins = [], onSave, onClose }) {
       <FInput label="Coach Name"  value={v.coachName}  onChange={set("coachName")}  placeholder="e.g. Coach Smith" />
       <FInput label="Coach Email" value={v.coachEmail||""} onChange={set("coachEmail")} placeholder="e.g. coach@email.com" type="email" />
       <div>
-        <Label>COACH PIN (4+ DIGITS)</Label>
+        <Label>{initial?.id ? "COACH PIN (BLANK = KEEP CURRENT)" : "COACH PIN"}</Label>
         <div style={{ display:"flex", gap:8, alignItems:"center", marginTop:8 }}>
-          <input value={v.pin} onChange={set("pin")} placeholder="e.g. 1234" type="text" maxLength={8}
+          <input value={v.pin} onChange={set("pin")} placeholder={initial?.id ? "unchanged" : "e.g. 1234"} type="text" maxLength={8}
             style={{ ...inp, flex:1, fontFamily:"var(--font-mono)", fontSize:15, letterSpacing:2 }} />
-          <button type="button" onClick={() => setV(p => ({ ...p, pin: genUniquePin(existingPins) }))}
+          <button type="button" onClick={() => adminPins("suggest", { table:"teams", len:4 }).then(r => r?.pin && setV(p => ({ ...p, pin: r.pin })))}
             style={{ padding:"9px 14px", border:`1.5px solid ${C.border}`, background:C.white, color:C.red,
               borderRadius:"var(--r-sm)", fontSize:13, fontWeight:600, cursor:"pointer", whiteSpace:"nowrap" }}>
             Generate
@@ -1215,14 +1237,17 @@ function ChangePinModal({ user, users, upUsers, onClose }) {
 
   const handleSave = async () => {
     setErr("");
-    const admin = users.find(u => u.id === user.id);
-    if (!admin) { setErr("Admin user not found."); return; }
-    if (admin.pin !== current) { setErr("Current PIN is incorrect."); return; }
     if (newPin.length < 4) { setErr("New PIN must be at least 4 digits."); return; }
     if (newPin !== confirm) { setErr("New PINs don't match."); return; }
-    await upUsers(users.map(u => u.id === user.id ? { ...u, pin: newPin } : u));
-    setSuccess(true);
-    setTimeout(onClose, 1500);
+    try {
+      const { data, error } = await sb.functions.invoke("admin-pins",
+        { body: { adminPin: current, action:"set", table:"users", id:user.id, pin:newPin } });
+      if (error) throw new Error(error.message);
+      if (!data?.ok) throw new Error(data?.error === "auth" ? "Current PIN is incorrect." : (data?.error || "Couldn't update PIN."));
+      ADMIN_PIN = newPin;
+      setSuccess(true);
+      setTimeout(onClose, 1500);
+    } catch (e) { setErr(e.message); }
   };
 
   return (
@@ -3734,11 +3759,20 @@ function UsersManager({ users, upUsers }) {
 
   const ROLE_LABEL = { scheduler:"Field Scheduler", staff:"Staff", "fieldmanager":"Field Manager", referee:"Referee Assigner" };
 
-  const handleSave = async (u) => {
+  const handleSave = async (fromForm) => {
+    const { pin, ...u } = fromForm;
+    const id = u.id || uid();
     await upUsers(u.id
-      ? users.map(x => x.id===u.id ? u : x)
-      : [...users, { ...u, id:uid() }]);
+      ? users.map(x => x.id===id ? { ...x, ...u } : x)
+      : [...users, { ...u, id }]);
+    if (pin) await adminPins("set", { table:"users", id, pin });
     setModal(null);
+  };
+  const [pinMap, setPinMap] = useState(null);
+  const togglePins = async () => {
+    if (pinMap) return setPinMap(null);
+    const r = await adminPins("list", { table:"users" });
+    if (r) setPinMap(Object.fromEntries(r.pins.map(x => [x.id, x.pin])));
   };
 
   const confirmDelete = async () => {
@@ -3772,9 +3806,11 @@ function UsersManager({ users, upUsers }) {
               </div>
             </div>
             <div style={{ marginTop:12, paddingTop:12, borderTop:`1px solid ${C.border}` }}>
-              <span style={{ fontSize:12, color:C.muted }}>
+              <span style={{ fontSize:12, color:C.muted, cursor:"pointer" }} onClick={togglePins}
+                title={pinMap ? "Hide PINs" : "Show PINs (verified with the server)"}>
                 PIN:&nbsp;<code style={{ background:C.bg, padding:"2px 7px", borderRadius:5,
-                  fontFamily:"var(--font-mono)", fontSize:13 }}>{u.pin}</code>
+                  fontFamily:"var(--font-mono)", fontSize:13, color:pinMap ? C.text : C.muted }}>
+                  {pinMap ? (pinMap[u.id] || "—") : "•••• show"}</code>
               </span>
             </div>
           </div>
@@ -3787,7 +3823,7 @@ function UsersManager({ users, upUsers }) {
       {/* Edit / Add modal */}
       {modal !== null && (
         <Modal title={modal.id ? "Edit User" : "Add Staff User"} onClose={() => setModal(null)}>
-          <UserForm initial={modal} existingPins={users.map(u => u.pin)} onSave={handleSave} onClose={() => setModal(null)} />
+          <UserForm initial={modal} onSave={handleSave} onClose={() => setModal(null)} />
         </Modal>
       )}
 
@@ -3826,12 +3862,12 @@ function UsersManager({ users, upUsers }) {
   );
 }
 
-function UserForm({ initial, existingPins = [], onSave, onClose }) {
-  const [v, setV] = useState(() => {
-    const base = { name:"", role:"scheduler", email:"", pin:"", ...initial };
-    if (!base.pin) base.pin = genUniquePin(existingPins, 6);
-    return base;
-  });
+function UserForm({ initial, onSave, onClose }) {
+  const [v, setV] = useState({ name:"", role:"scheduler", email:"", pin:"", ...initial });
+  useEffect(() => {
+    if (!initial?.id) adminPins("suggest", { table:"users", len:6 })
+      .then(r => r?.pin && setV(p => p.pin ? p : ({ ...p, pin: r.pin })));
+  }, []);
   const set = k => e => setV(p => ({...p, [k]:e.target.value}));
   const valid = v.name.trim() && v.pin.trim().length >= 4;
   return (
@@ -3851,11 +3887,11 @@ function UserForm({ initial, existingPins = [], onSave, onClose }) {
       </div>
       <FInput label="Email" value={v.email||""} onChange={set("email")} placeholder="e.g. scheduler@cardinalsoccer.com" type="email" />
       <div>
-        <Label>PIN (6 DIGITS)</Label>
+        <Label>{initial?.id ? "PIN (BLANK = KEEP CURRENT)" : "PIN"}</Label>
         <div style={{ display:"flex", gap:8, alignItems:"center", marginTop:8 }}>
-          <input value={v.pin} onChange={set("pin")} placeholder="e.g. 481902" type="text" maxLength={8}
+          <input value={v.pin} onChange={set("pin")} placeholder={initial?.id ? "unchanged" : "e.g. 481902"} type="text" maxLength={8}
             style={{ ...inp, flex:1, fontFamily:"var(--font-mono)", fontSize:15, letterSpacing:2 }} />
-          <button type="button" onClick={() => setV(p => ({ ...p, pin: genUniquePin(existingPins, 6) }))}
+          <button type="button" onClick={() => adminPins("suggest", { table:"users", len:6 }).then(r => r?.pin && setV(p => ({ ...p, pin: r.pin })))}
             style={{ padding:"9px 14px", border:`1.5px solid ${C.border}`, background:C.white, color:C.red,
               borderRadius:"var(--r-sm)", fontSize:13, fontWeight:600, cursor:"pointer", whiteSpace:"nowrap" }}>
             Generate
