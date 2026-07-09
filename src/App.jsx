@@ -193,7 +193,7 @@ function gameChanges(oldG, newG) {
 }
 /* Shared branded email shell — every outgoing email uses this chrome. */
 function cscEmailBrand(head, inner) {
-  const LOGO_URL = "";   // optional hosted crest (see note in buildAlertEmail)
+  const LOGO_URL = "https://schedule.cardinalsoccerclub.org/crest.png";   // crest.png must live in the repo's public/ folder
   const logo = LOGO_URL
     ? `<img src="${LOGO_URL}" width="44" height="44" alt="" style="display:block;margin:0 auto 8px">`
     : "";
