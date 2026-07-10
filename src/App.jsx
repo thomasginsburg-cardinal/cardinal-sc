@@ -460,6 +460,32 @@ function CSCTheme() {
       .csc-btn[disabled]{background:#D6D3D5; box-shadow:none; cursor:not-allowed;}
       .csc-tag{font-family:var(--font-mono); font-size:11px; font-weight:500; padding:3px 10px;
         border-radius:20px; background:var(--canvas); color:var(--ink-2); white-space:nowrap;}
+      html,body{overflow-x:hidden;}
+
+      /* ── Mobile layout: rail becomes a sticky top bar with scrollable nav ── */
+      @media (max-width:900px){
+        .csc-shell{ flex-direction:column !important; height:auto !important; min-height:100vh; }
+        .csc-rail{ width:100% !important; flex-direction:row !important; flex-wrap:wrap !important;
+          align-items:center !important; position:sticky; top:0; z-index:40;
+          box-shadow:0 4px 16px rgba(35,31,32,.10) !important; }
+        .csc-rail > div:first-child{ border-bottom:none !important; padding:10px 12px 6px !important;
+          flex:1 1 auto; }
+        .csc-rail select{ width:auto !important; min-width:110px; margin:0 10px !important; }
+        .csc-nav{ flex:1 1 100% !important; display:flex !important; flex-direction:row !important;
+          overflow-x:auto !important; padding:2px 8px 10px !important; gap:4px;
+          -webkit-overflow-scrolling:touch; }
+        .csc-nav button{ width:auto !important; white-space:nowrap !important; flex-shrink:0;
+          padding:9px 13px !important; }
+        /* hide the sidebar stat grids on phones — nav space matters more */
+        .csc-rail div[style*="grid-template"]{ display:none !important; }
+        .csc-main{ padding:14px 12px !important; }
+        input, select, textarea{ font-size:16px !important; }  /* stops iOS zoom-on-focus */
+        .csc-btn{ padding:12px 18px; }
+      }
+      @media (max-width:520px){
+        .csc-main{ padding:12px 10px !important; }
+      }
+
       .sched-del{opacity:0; transition:opacity .12s;}
       .sched-row:hover .sched-del{opacity:1;}
     `}</style>
@@ -971,10 +997,10 @@ function AdminDashboard(props) {
   ];
 
   return (
-    <div style={{ display:"flex", height:"100vh", fontFamily:"var(--font-body)", background:C.bg }}>
+    <div className="csc-shell" style={{ display:"flex", height:"100vh", fontFamily:"var(--font-body)", background:C.bg }}>
       <CSCTheme />
       {/* ─ Sidebar ─ */}
-      <div style={{ width:228, background:C.white, display:"flex", flexDirection:"column", flexShrink:0,
+      <div className="csc-rail" style={{ width:228, background:C.white, display:"flex", flexDirection:"column", flexShrink:0,
         boxShadow:"6px 0 24px rgba(35,31,32,0.06)" }}>
         <div style={{ padding:"18px 18px 14px", borderBottom:"1px solid var(--line)" }}>
           <div style={{ display:"flex", alignItems:"center", gap:10, marginBottom:12 }}>
@@ -999,7 +1025,7 @@ function AdminDashboard(props) {
           </select>
         </div>
 
-        <nav style={{ flex:1, padding:"14px 10px" }}>
+        <nav className="csc-nav" style={{ flex:1, padding:"14px 10px" }}>
           {NAV.map(n => (
             <button key={n.id} onClick={() => setTab(n.id)} style={{
               width:"100%", display:"flex", alignItems:"center", gap:10, padding:"10px 12px",
@@ -1044,7 +1070,7 @@ function AdminDashboard(props) {
       )}
 
       {/* ─ Content ─ */}
-      <div style={{ flex:1, overflow:"auto", padding:28 }}>
+      <div className="csc-main" style={{ flex:1, overflow:"auto", padding:28 }}>
         {tab==="teams"     && <TeamsManager    {...adminProps} />}
         {tab==="fields"    && <FieldsManager   {...adminProps} />}
         {tab==="schedule"  && <ScheduleViewer  {...adminProps} />}
@@ -2707,9 +2733,9 @@ function CoachDashboard({ user, teams, fields, games, blocked, practices, upPrac
   const upcomingP = myPractices.filter(p => new Date(p.date+"T23:59:59") >= new Date());
 
   return (
-    <div style={{ display:"flex", height:"100vh", fontFamily:"var(--font-body)", background:C.bg }}>
+    <div className="csc-shell" style={{ display:"flex", height:"100vh", fontFamily:"var(--font-body)", background:C.bg }}>
       <CSCTheme />
-      <div style={{ width:228, background:C.white, display:"flex", flexDirection:"column",
+      <div className="csc-rail" style={{ width:228, background:C.white, display:"flex", flexDirection:"column",
         flexShrink:0, boxShadow:"6px 0 24px rgba(35,31,32,0.06)" }}>
         <div style={{ padding:"22px 18px 18px", borderBottom:"1px solid var(--line)" }}>
           <div style={{ display:"flex", alignItems:"center", gap:10 }}>
@@ -2724,7 +2750,7 @@ function CoachDashboard({ user, teams, fields, games, blocked, practices, upPrac
             </div>
           </div>
         </div>
-        <nav style={{ flex:1, padding:"14px 10px" }}>
+        <nav className="csc-nav" style={{ flex:1, padding:"14px 10px" }}>
           {[
             {id:"schedule",  icon:"ti-calendar", label:"My Schedule"},
             {id:"practices", icon:"ti-clipboard-list", label:"Practices"},
@@ -2759,7 +2785,7 @@ function CoachDashboard({ user, teams, fields, games, blocked, practices, upPrac
         </div>
       </div>
 
-      <div style={{ flex:1, overflow:"auto", padding:28 }}>
+      <div className="csc-main" style={{ flex:1, overflow:"auto", padding:28 }}>
         {tab==="schedule" && (
           <div>
             <PageHeader title={team?.name||"My Schedule"}
@@ -3919,10 +3945,10 @@ function FieldManagerDashboard({ user, fields, blocked, games, practices, lining
   const today = new Date().toISOString().split("T")[0];
 
   return (
-    <div style={{ display:"flex", height:"100vh", fontFamily:"var(--font-body)", background:C.bg }}>
+    <div className="csc-shell" style={{ display:"flex", height:"100vh", fontFamily:"var(--font-body)", background:C.bg }}>
       <CSCTheme />
       {/* Sidebar */}
-      <div style={{ width:228, background:C.white, display:"flex", flexDirection:"column",
+      <div className="csc-rail" style={{ width:228, background:C.white, display:"flex", flexDirection:"column",
         flexShrink:0, boxShadow:"6px 0 24px rgba(35,31,32,0.06)" }}>
         <div style={{ padding:"22px 18px 18px", borderBottom:"1px solid var(--line)" }}>
           <div style={{ display:"flex", alignItems:"center", gap:10 }}>
@@ -3941,7 +3967,7 @@ function FieldManagerDashboard({ user, fields, blocked, games, practices, lining
           </div>
         </div>
 
-        <nav style={{ flex:1, padding:"14px 10px" }}>
+        <nav className="csc-nav" style={{ flex:1, padding:"14px 10px" }}>
           {[
             { id:"lining",   icon:"ti-layout-grid", label:"Field Lining" },
             { id:"today",    icon:"ti-calendar",    label:"Today's Schedule" },
@@ -3974,7 +4000,7 @@ function FieldManagerDashboard({ user, fields, blocked, games, practices, lining
       </div>
 
       {/* Main content */}
-      <div style={{ flex:1, overflow:"auto", padding:28 }}>
+      <div className="csc-main" style={{ flex:1, overflow:"auto", padding:28 }}>
         {tab==="lining" && (
           <LiningTracker
             fields={fields} games={games} liningLogs={liningLogs}
@@ -4005,7 +4031,7 @@ function chip(on) {
 }
 function RefereeDashboard({ user, games, blocked, fields, teams, leagues, onLogout }) {
   return (
-    <div style={{ display:"flex", height:"100vh", fontFamily:"var(--font-body)", background:C.bg }}>
+    <div className="csc-shell" style={{ display:"flex", height:"100vh", fontFamily:"var(--font-body)", background:C.bg }}>
       <CSCTheme />
       <style>{`@media print {
         .no-print { display:none !important; }
@@ -4014,7 +4040,7 @@ function RefereeDashboard({ user, games, blocked, fields, teams, leagues, onLogo
       }`}</style>
 
       {/* Sidebar */}
-      <div className="no-print" style={{ width:228, background:C.white, display:"flex", flexDirection:"column",
+      <div className="no-print csc-rail" style={{ width:228, background:C.white, display:"flex", flexDirection:"column",
         flexShrink:0, boxShadow:"6px 0 24px rgba(35,31,32,0.06)" }}>
         <div style={{ padding:"22px 18px 18px", borderBottom:"1px solid var(--line)" }}>
           <div style={{ display:"flex", alignItems:"center", gap:10 }}>
@@ -4743,9 +4769,9 @@ function StaffDashboard(props) {
   ];
 
   return (
-    <div style={{ display:"flex", height:"100vh", fontFamily:"var(--font-body)", background:C.bg }}>
+    <div className="csc-shell" style={{ display:"flex", height:"100vh", fontFamily:"var(--font-body)", background:C.bg }}>
       <CSCTheme />
-      <div style={{ width:228, background:C.white, display:"flex", flexDirection:"column",
+      <div className="csc-rail" style={{ width:228, background:C.white, display:"flex", flexDirection:"column",
         flexShrink:0, boxShadow:"6px 0 24px rgba(35,31,32,0.06)" }}>
         <div style={{ padding:"18px 18px 14px", borderBottom:"1px solid var(--line)" }}>
           <div style={{ display:"flex", alignItems:"center", gap:10, marginBottom:12 }}>
@@ -4775,7 +4801,7 @@ function StaffDashboard(props) {
           </select>
         </div>
 
-        <nav style={{ flex:1, padding:"14px 10px" }}>
+        <nav className="csc-nav" style={{ flex:1, padding:"14px 10px" }}>
           {NAV.map(n => (
             <button key={n.id} onClick={() => setTab(n.id)} style={{
               width:"100%", display:"flex", alignItems:"center", gap:10, padding:"10px 12px",
@@ -4818,7 +4844,7 @@ function StaffDashboard(props) {
         </div>
       </div>
 
-      <div style={{ flex:1, overflow:"auto", padding:28 }}>
+      <div className="csc-main" style={{ flex:1, overflow:"auto", padding:28 }}>
         {tab==="teams"     && <TeamsManager    {...staffProps} />}
         {tab==="fields"    && <FieldsManager   {...staffProps} />}
         {tab==="schedule"  && <ScheduleViewer  {...staffProps} />}
@@ -4839,9 +4865,9 @@ function SchedulerDashboard({ user, fields, blocked, games, practices, requests,
   const pending = requests.filter(r => r.status === "pending");
 
   return (
-    <div style={{ display:"flex", height:"100vh", fontFamily:"var(--font-body)", background:C.bg }}>
+    <div className="csc-shell" style={{ display:"flex", height:"100vh", fontFamily:"var(--font-body)", background:C.bg }}>
       <CSCTheme />
-      <div style={{ width:228, background:C.white, display:"flex", flexDirection:"column",
+      <div className="csc-rail" style={{ width:228, background:C.white, display:"flex", flexDirection:"column",
         flexShrink:0, boxShadow:"6px 0 24px rgba(35,31,32,0.06)" }}>
         <div style={{ padding:"22px 18px 18px", borderBottom:"1px solid var(--line)" }}>
           <div style={{ display:"flex", alignItems:"center", gap:10 }}>
@@ -4857,7 +4883,7 @@ function SchedulerDashboard({ user, fields, blocked, games, practices, requests,
             </div>
           </div>
         </div>
-        <nav style={{ flex:1, padding:"14px 10px" }}>
+        <nav className="csc-nav" style={{ flex:1, padding:"14px 10px" }}>
           {[
             { id:"requests", icon:"ti-inbox", label:"Requests", badge: pending.length },
             { id:"calendar", icon:"ti-map-pin", label:"Field Calendar" },
@@ -4887,7 +4913,7 @@ function SchedulerDashboard({ user, fields, blocked, games, practices, requests,
         </div>
       </div>
 
-      <div style={{ flex:1, overflow:"auto", padding:28 }}>
+      <div className="csc-main" style={{ flex:1, overflow:"auto", padding:28 }}>
         {tab==="requests" && (
           <SchedulerRequests
             requests={requests} fields={fields} games={games} practices={practices}
