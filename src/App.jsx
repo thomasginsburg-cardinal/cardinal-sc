@@ -1136,7 +1136,7 @@ function AdminDashboard(props) {
         {tab==="crossbar"  && <CrossbarExport teams={teams} fields={fields} games={games} practices={practices} upTeams={props.upTeams} upFields={props.upFields} />}
         {tab==="generator" && <ScheduleGenerator {...adminProps} onDone={() => setTab("schedule")} />}
         {tab==="practices" && <PracticesAdmin  {...adminProps} />}
-        {tab==="requests"  && <RequestsAdmin   {...adminProps} />}
+        {tab==="requests"  && <SchedulerRequests {...adminProps} />}
         {tab==="leagues"   && <LeaguesManager  {...props} />}
         {tab==="users"     && <UsersManager    {...props} />}
       </div>
@@ -5023,7 +5023,7 @@ function StaffDashboard(props) {
         {tab==="schedule"  && <ScheduleViewer  {...staffProps} />}
         {tab==="generator" && <ScheduleGenerator {...staffProps} onDone={() => setTab("schedule")} />}
         {tab==="practices" && <PracticesAdmin  {...staffProps} />}
-        {tab==="requests"  && <RequestsAdmin   {...staffProps} />}
+        {tab==="requests"  && <SchedulerRequests {...staffProps} />}
         {tab==="leagues"   && <LeaguesManager  {...props} />}
       </div>
     </div>
