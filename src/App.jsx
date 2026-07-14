@@ -1060,8 +1060,9 @@ function AdminDashboard(props) {
           <div style={{ display:"flex", alignItems:"center", gap:10, marginBottom:12 }}>
             <Logo size={38} />
             <div>
-              <div style={{ fontFamily:"var(--font-display)", color:"var(--ink)", fontWeight:600, fontSize:14 }}>CARDINAL SOCCER CLUB</div>
-              <div style={{ color:C.red, fontSize:11, fontWeight:700, letterSpacing:1 }}>ADMIN PANEL</div>
+              <div style={{ fontFamily:"var(--font-display)", color:"var(--ink)", fontWeight:700, fontSize:15, lineHeight:1 }}>CARDINAL</div>
+              <div style={{ color:C.red, fontSize:9.5, fontWeight:700, letterSpacing:2.2, marginTop:2 }}>SOCCER CLUB</div>
+              <div style={{ color:"var(--ink-faint)", fontSize:10.5, fontWeight:700, letterSpacing:1, marginTop:3 }}>ADMIN PANEL</div>
             </div>
           </div>
           {/* League switcher */}
@@ -2880,7 +2881,7 @@ function CoachDashboard({ user, teams, fields, games, blocked, practices, upPrac
               <div style={{ fontFamily:"var(--font-display)", color:"var(--ink)", fontWeight:600, fontSize:13, lineHeight:1.3 }}>
                 {team?.name||"My Team"}
               </div>
-              <div style={{ color:C.red, fontSize:11, fontWeight:700, letterSpacing:1 }}>
+              <div style={{ color:"var(--ink-faint)", fontSize:10.5, fontWeight:700, letterSpacing:1, marginTop:3 }}>
                 {team?.ageGroup} · COACH
               </div>
             </div>
@@ -4129,10 +4130,9 @@ function FieldManagerDashboard({ user, fields, blocked, games, practices, lining
               <Icon name="map-pin" size={18} color="#fff" />
             </div>
             <div>
-              <div style={{ fontFamily:"var(--font-display)", color:"var(--ink)", fontWeight:600, fontSize:13 }}>
-                CARDINAL SOCCER CLUB
-              </div>
-              <div style={{ color:C.red, fontSize:11, fontWeight:700, letterSpacing:1 }}>
+              <div style={{ fontFamily:"var(--font-display)", color:"var(--ink)", fontWeight:700, fontSize:15, lineHeight:1 }}>CARDINAL</div>
+              <div style={{ color:C.red, fontSize:9.5, fontWeight:700, letterSpacing:2.2, marginTop:2 }}>SOCCER CLUB</div>
+              <div style={{ color:"var(--ink-faint)", fontSize:10.5, fontWeight:700, letterSpacing:1, marginTop:3 }}>
                 FIELD MANAGER
               </div>
             </div>
@@ -4221,10 +4221,9 @@ function RefereeDashboard({ user, games, blocked, fields, teams, leagues, onLogo
               <Icon name="whistle" size={18} color="#fff" />
             </div>
             <div>
-              <div style={{ fontFamily:"var(--font-display)", color:"var(--ink)", fontWeight:600, fontSize:13 }}>
-                CARDINAL SOCCER CLUB
-              </div>
-              <div style={{ color:C.red, fontSize:11, fontWeight:700, letterSpacing:1 }}>
+              <div style={{ fontFamily:"var(--font-display)", color:"var(--ink)", fontWeight:700, fontSize:15, lineHeight:1 }}>CARDINAL</div>
+              <div style={{ color:C.red, fontSize:9.5, fontWeight:700, letterSpacing:2.2, marginTop:2 }}>SOCCER CLUB</div>
+              <div style={{ color:"var(--ink-faint)", fontSize:10.5, fontWeight:700, letterSpacing:1, marginTop:3 }}>
                 REFEREE ASSIGNER
               </div>
             </div>
@@ -4947,14 +4946,11 @@ function StaffDashboard(props) {
         flexShrink:0, boxShadow:"6px 0 24px rgba(35,31,32,0.06)" }}>
         <div style={{ padding:"18px 18px 14px", borderBottom:"1px solid var(--line)" }}>
           <div style={{ display:"flex", alignItems:"center", gap:10, marginBottom:12 }}>
-            <div style={{ width:38, height:38, borderRadius:"50%", background:"#4F46E5",
-              display:"flex", alignItems:"center", justifyContent:"center", fontSize:18,
-              flexShrink:0 }}>⭐</div>
+            <Logo size={38} />
             <div>
-              <div style={{ fontFamily:"var(--font-display)", color:"var(--ink)", fontWeight:600, fontSize:14 }}>
-                CARDINAL SOCCER CLUB
-              </div>
-              <div style={{ color:"#A5B4FC", fontSize:11, fontWeight:600, letterSpacing:1 }}>
+              <div style={{ fontFamily:"var(--font-display)", color:"var(--ink)", fontWeight:700, fontSize:15, lineHeight:1 }}>CARDINAL</div>
+              <div style={{ color:C.red, fontSize:9.5, fontWeight:700, letterSpacing:2.2, marginTop:2 }}>SOCCER CLUB</div>
+              <div style={{ color:"var(--ink-faint)", fontSize:11, fontWeight:600, letterSpacing:1 }}>
                 {user.name.toUpperCase()}
               </div>
             </div>
@@ -5046,10 +5042,9 @@ function SchedulerDashboard({ user, fields, blocked, games, practices, requests,
             <div style={{ width:38, height:38, borderRadius:"50%", background:C.gold,
               display:"flex", alignItems:"center", justifyContent:"center" }}><Icon name="calendar-event" size={18} color={"#fff"} /></div>
             <div>
-              <div style={{ fontFamily:"var(--font-display)", color:"var(--ink)", fontWeight:600, fontSize:13 }}>
-                CARDINAL SOCCER CLUB
-              </div>
-              <div style={{ color:C.red, fontSize:11, fontWeight:700, letterSpacing:1 }}>
+              <div style={{ fontFamily:"var(--font-display)", color:"var(--ink)", fontWeight:700, fontSize:15, lineHeight:1 }}>CARDINAL</div>
+              <div style={{ color:C.red, fontSize:9.5, fontWeight:700, letterSpacing:2.2, marginTop:2 }}>SOCCER CLUB</div>
+              <div style={{ color:"var(--ink-faint)", fontSize:10.5, fontWeight:700, letterSpacing:1, marginTop:3 }}>
                 FIELD SCHEDULER
               </div>
             </div>
