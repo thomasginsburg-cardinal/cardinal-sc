@@ -184,6 +184,28 @@ function blockNotify(entries, games, practices, teams, users, fields) {
       email: { subject, html } } };
 }
 
+/* Coach welcome/invite email: app link + PIN + two-line how-to. */
+function buildInviteEmail(team, pin) {
+  const APP_URL = "https://schedule.cardinalsoccerclub.org";
+  const subject = `Your Cardinal SC scheduling login — ${team.name}`;
+  const html = cscEmailBrand("Welcome, coach!", `
+    <p style="margin:0 0 12px;font-size:15px;color:#231F20">Hi ${team.coachName || "Coach"},</p>
+    <p style="margin:0 0 16px;font-size:14px;color:#231F20;line-height:1.6">
+      You're the coach contact for <strong>${team.name}</strong>${team.ageGroup ? ` (${team.ageGroup})` : ""}.
+      Use the club's scheduling app to see your game & practice schedule and request practice times.</p>
+    <table cellpadding="0" cellspacing="0" style="width:100%;margin:0 0 16px">
+      <tr><td style="padding:6px 0;font-size:13px;color:#938C90;width:88px">App</td>
+          <td style="padding:6px 0"><a href="${APP_URL}" style="color:#D02350;font-weight:bold;font-size:14px">${APP_URL.replace("https://","")}</a></td></tr>
+      <tr><td style="padding:6px 0;font-size:13px;color:#938C90">Your PIN</td>
+          <td style="padding:6px 0"><span style="font-family:monospace;font-size:20px;letter-spacing:4px;font-weight:bold;color:#231F20;background:#F4F6F9;padding:4px 12px;border-radius:8px">${pin}</span></td></tr>
+    </table>
+    <p style="margin:0 0 6px;font-size:13px;color:#5A5358;line-height:1.7">
+      <strong>1.</strong> Open the link on your phone (tip: Share &rarr; Add to Home Screen)<br>
+      <strong>2.</strong> Enter your PIN &mdash; that's the whole login</p>
+    <p style="margin:12px 0 0;font-size:12px;color:#938C90">Keep your PIN private. Need a reset? Contact your league scheduler.</p>`);
+  return { subject, html };
+}
+
 function gameChanges(oldG, newG) {
   const ch = [];
   if (oldG.date !== newG.date)       ch.push({ field: "Date",  from: oldG.date || "—",      to: newG.date || "—" });
@@ -1113,6 +1135,52 @@ function TeamsManager({ teams, upTeams, activeLeagueId, activeLeague }) {
     setModal(null);
   };
   const [pinMap, setPinMap] = useState(null);   // id -> pin, when revealed
+  const [inviting, setInviting] = useState(null);   // null | "one:<id>" | "bulk:<i>/<n>"
+  const [invited, setInvited]   = useState({});     // id -> true (this session)
+  const fetchPins = async () => {
+    if (pinMap) return pinMap;
+    const r = await adminPins("list", { table:"teams" });
+    return r ? Object.fromEntries(r.pins.map(x => [x.id, x.pin])) : null;
+  };
+  const inviteOne = async (team) => {
+    if (!team.coachEmail) { reportSaveError(`${team.name} has no coach email on file.`); return; }
+    setInviting("one:" + team.id);
+    const pins = await fetchPins();
+    const pin = pins?.[team.id];
+    if (!pin) { reportSaveError(`${team.name} has no PIN set yet — edit the team and generate one.`); setInviting(null); return; }
+    const { subject, html } = buildInviteEmail(team, pin);
+    const ok = await sendEmail({ to: team.coachEmail, subject, html });
+    if (ok) setInvited(p => ({ ...p, [team.id]: true }));
+    setInviting(null);
+  };
+  const inviteAll = () => {
+    const withEmail = teams.filter(tm => tm.coachEmail);
+    const skipped = teams.length - withEmail.length;
+    setConfirm({
+      title: "Email invites to coaches",
+      detail: `${withEmail.length} coach${withEmail.length===1?"":"es"} will receive their app link and PIN.`,
+      sub: skipped ? `${skipped} team${skipped===1?"":"s"} skipped (no coach email on file).` : "",
+      message: "Each email contains that team's PIN. Send?",
+      confirmLabel: "Send invites",
+      onConfirm: async () => {
+        const pins = await fetchPins();
+        if (!pins) return;
+        let sent = 0;
+        for (let i = 0; i < withEmail.length; i++) {
+          const tm = withEmail[i];
+          setInviting(`bulk:${i + 1}/${withEmail.length}`);
+          if (pins[tm.id]) {
+            const { subject, html } = buildInviteEmail(tm, pins[tm.id]);
+            const ok = await sendEmail({ to: tm.coachEmail, subject, html });
+            if (ok) { sent++; setInvited(p => ({ ...p, [tm.id]: true })); }
+          }
+          await new Promise(res => setTimeout(res, 650));   // respect Resend rate limits
+        }
+        setInviting(`done:${sent}/${withEmail.length}`);
+        setTimeout(() => setInviting(cur => cur?.startsWith("done") ? null : cur), 6000);
+      },
+    });
+  };
   const togglePins = async () => {
     if (pinMap) return setPinMap(null);
     const r = await adminPins("list", { table:"teams" });
@@ -1134,7 +1202,12 @@ function TeamsManager({ teams, upTeams, activeLeagueId, activeLeague }) {
     <div>
       <PageHeader title="Teams"
         subtitle={`${teams.length} teams · ${leagueAGs.join(" · ")} · ${activeLeague?.name||""}`}
-        action={<Btn onClick={() => setModal({})}>＋ Add Team</Btn>} />
+        action={<div style={{ display:"flex", gap:8, alignItems:"center" }}>
+          {inviting?.startsWith("bulk") && <span style={{ fontSize:12.5, color:C.sub }}>Sending {inviting.slice(5)}…</span>}
+          {inviting?.startsWith("done") && <span style={{ fontSize:12.5, color:"#10B981", fontWeight:700 }}>✓ Invites sent {inviting.slice(5)}</span>}
+          <Btn outline onClick={inviteAll} disabled={!!inviting}>✉ Email invites</Btn>
+          <Btn onClick={() => setModal({})}>＋ Add Team</Btn>
+        </div>} />
 
       <div style={{ display:"flex", gap:8, marginBottom:20, flexWrap:"wrap", alignItems:"center" }}>
         {["All",...leagueAGs].map(g => (
@@ -1170,6 +1243,13 @@ function TeamsManager({ teams, upTeams, activeLeagueId, activeLeague }) {
                       </div>
                     </div>
                     <div style={{ display:"flex", gap:4 }}>
+                      <button onClick={() => inviteOne(team)} disabled={!!inviting}
+                        title={team.coachEmail ? "Email this coach their app link + PIN" : "No coach email on file"}
+                        style={{ border:`1.5px solid ${invited[team.id] ? "#10B981" : C.border}`, background:C.white,
+                          color: invited[team.id] ? "#10B981" : (team.coachEmail ? C.red : C.muted),
+                          borderRadius:8, padding:"4px 10px", fontSize:11.5, fontWeight:700, cursor:"pointer" }}>
+                        {inviting === "one:"+team.id ? "…" : invited[team.id] ? "Invited ✓" : "Invite"}
+                      </button>
                       <IconBtn onClick={() => setModal(team)} title="Edit" icon="ti-pencil" />
                       <IconBtn onClick={() => handleDelete(team)} title="Delete" icon="ti-trash" danger />
                     </div>
