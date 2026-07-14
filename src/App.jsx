@@ -187,7 +187,7 @@ function blockNotify(entries, games, practices, teams, users, fields) {
 /* Coach welcome/invite email: app link + PIN + two-line how-to. */
 function buildInviteEmail(team, pin) {
   const APP_URL = "https://schedule.cardinalsoccerclub.org";
-  const subject = `Your Cardinal SC scheduling login — ${team.name}`;
+  const subject = `Your Cardinal Soccer Club scheduling login — ${team.name}`;
   const html = cscEmailBrand("Welcome, coach!", `
     <p style="margin:0 0 12px;font-size:15px;color:#231F20">Hi ${team.coachName || "Coach"},</p>
     <p style="margin:0 0 16px;font-size:14px;color:#231F20;line-height:1.6">
@@ -219,7 +219,7 @@ function buildUserInviteEmail(u, pin) {
     referee:      "You'll see the full game schedule with filters, print/PDF, and CSV export for assignments.",
   };
   const title = ROLE_TITLE[u.role] || u.role;
-  const subject = `Your Cardinal SC scheduling login — ${title}`;
+  const subject = `Your Cardinal Soccer Club scheduling login — ${title}`;
   const html = cscEmailBrand("Welcome aboard!", `
     <p style="margin:0 0 12px;font-size:15px;color:#231F20">Hi ${u.name || "there"},</p>
     <p style="margin:0 0 16px;font-size:14px;color:#231F20;line-height:1.6">
@@ -954,7 +954,7 @@ export default function App() {
       <CSCTheme />
       <Logo size={72} />
       <div style={{ color:"var(--ink)", fontFamily:"var(--font-display)", fontSize:18, letterSpacing:1 }}>
-        LOADING CARDINAL SC…
+        LOADING CARDINAL SOCCER CLUB…
       </div>
     </div>
   );
@@ -1060,7 +1060,7 @@ function AdminDashboard(props) {
           <div style={{ display:"flex", alignItems:"center", gap:10, marginBottom:12 }}>
             <Logo size={38} />
             <div>
-              <div style={{ fontFamily:"var(--font-display)", color:"var(--ink)", fontWeight:600, fontSize:14 }}>CARDINAL SC</div>
+              <div style={{ fontFamily:"var(--font-display)", color:"var(--ink)", fontWeight:600, fontSize:14 }}>CARDINAL SOCCER CLUB</div>
               <div style={{ color:C.red, fontSize:11, fontWeight:700, letterSpacing:1 }}>ADMIN PANEL</div>
             </div>
           </div>
@@ -4130,7 +4130,7 @@ function FieldManagerDashboard({ user, fields, blocked, games, practices, lining
             </div>
             <div>
               <div style={{ fontFamily:"var(--font-display)", color:"var(--ink)", fontWeight:600, fontSize:13 }}>
-                CARDINAL SC
+                CARDINAL SOCCER CLUB
               </div>
               <div style={{ color:C.red, fontSize:11, fontWeight:700, letterSpacing:1 }}>
                 FIELD MANAGER
@@ -4222,7 +4222,7 @@ function RefereeDashboard({ user, games, blocked, fields, teams, leagues, onLogo
             </div>
             <div>
               <div style={{ fontFamily:"var(--font-display)", color:"var(--ink)", fontWeight:600, fontSize:13 }}>
-                CARDINAL SC
+                CARDINAL SOCCER CLUB
               </div>
               <div style={{ color:C.red, fontSize:11, fontWeight:700, letterSpacing:1 }}>
                 REFEREE ASSIGNER
@@ -4952,7 +4952,7 @@ function StaffDashboard(props) {
               flexShrink:0 }}>⭐</div>
             <div>
               <div style={{ fontFamily:"var(--font-display)", color:"var(--ink)", fontWeight:600, fontSize:14 }}>
-                CARDINAL SC
+                CARDINAL SOCCER CLUB
               </div>
               <div style={{ color:"#A5B4FC", fontSize:11, fontWeight:600, letterSpacing:1 }}>
                 {user.name.toUpperCase()}
@@ -5047,7 +5047,7 @@ function SchedulerDashboard({ user, fields, blocked, games, practices, requests,
               display:"flex", alignItems:"center", justifyContent:"center" }}><Icon name="calendar-event" size={18} color={"#fff"} /></div>
             <div>
               <div style={{ fontFamily:"var(--font-display)", color:"var(--ink)", fontWeight:600, fontSize:13 }}>
-                CARDINAL SC
+                CARDINAL SOCCER CLUB
               </div>
               <div style={{ color:C.red, fontSize:11, fontWeight:700, letterSpacing:1 }}>
                 FIELD SCHEDULER
