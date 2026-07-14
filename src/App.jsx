@@ -1352,7 +1352,8 @@ function TeamForm({ initial, ageGroups, onSave, onClose }) {
       .then(r => r?.pin && setV(p => p.pin ? p : ({ ...p, pin: r.pin })));
   }, []);
   const set = k => e => setV(p => ({...p, [k]:e.target.value}));
-  const valid = v.name.trim() && v.coachName.trim() && v.pin.trim().length >= 4;
+  const pinOk = initial?.id ? (!v.pin.trim() || v.pin.trim().length >= 4) : v.pin.trim().length >= 4;
+  const valid = v.name.trim() && v.coachName.trim() && pinOk;
   return (
     <div style={{ display:"flex", flexDirection:"column", gap:14 }}>
       <FInput label="Team Name"   value={v.name}       onChange={set("name")}       placeholder="e.g. Red Cardinals" />
@@ -4071,7 +4072,8 @@ function UserForm({ initial, onSave, onClose }) {
       .then(r => r?.pin && setV(p => p.pin ? p : ({ ...p, pin: r.pin })));
   }, []);
   const set = k => e => setV(p => ({...p, [k]:e.target.value}));
-  const valid = v.name.trim() && v.pin.trim().length >= 4;
+  const pinOk = initial?.id ? (!v.pin.trim() || v.pin.trim().length >= 4) : v.pin.trim().length >= 4;
+  const valid = v.name.trim() && pinOk;
   return (
     <div style={{ display:"flex", flexDirection:"column", gap:14 }}>
       <FInput label="Full Name" value={v.name} onChange={set("name")} placeholder="e.g. Jane Smith" />
