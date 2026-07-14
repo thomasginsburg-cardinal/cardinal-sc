@@ -206,6 +206,38 @@ function buildInviteEmail(team, pin) {
   return { subject, html };
 }
 
+/* Staff/admin-role welcome email — role-aware description of what their login does. */
+function buildUserInviteEmail(u, pin) {
+  const APP_URL = "https://schedule.cardinalsoccerclub.org";
+  const ROLE_TITLE = { admin:"Administrator", scheduler:"Field Scheduler", staff:"Staff",
+                       fieldmanager:"Field Manager", referee:"Referee Assigner" };
+  const ROLE_BLURB = {
+    admin:        "You have full administration: teams, fields, schedules, users, and exports.",
+    scheduler:    "You'll review and approve practice requests and keep the field schedule current.",
+    staff:        "You can manage teams, fields, the schedule, the generator, and practice requests.",
+    fieldmanager: "You'll track field lining and see each field's schedule.",
+    referee:      "You'll see the full game schedule with filters, print/PDF, and CSV export for assignments.",
+  };
+  const title = ROLE_TITLE[u.role] || u.role;
+  const subject = `Your Cardinal SC scheduling login — ${title}`;
+  const html = cscEmailBrand("Welcome aboard!", `
+    <p style="margin:0 0 12px;font-size:15px;color:#231F20">Hi ${u.name || "there"},</p>
+    <p style="margin:0 0 16px;font-size:14px;color:#231F20;line-height:1.6">
+      You've been set up as <strong>${title}</strong> in the club's scheduling app.
+      ${ROLE_BLURB[u.role] || ""}</p>
+    <table cellpadding="0" cellspacing="0" style="width:100%;margin:0 0 16px">
+      <tr><td style="padding:6px 0;font-size:13px;color:#938C90;width:88px">App</td>
+          <td style="padding:6px 0"><a href="${APP_URL}" style="color:#D02350;font-weight:bold;font-size:14px">${APP_URL.replace("https://","")}</a></td></tr>
+      <tr><td style="padding:6px 0;font-size:13px;color:#938C90">Your PIN</td>
+          <td style="padding:6px 0"><span style="font-family:monospace;font-size:20px;letter-spacing:4px;font-weight:bold;color:#231F20;background:#F4F6F9;padding:4px 12px;border-radius:8px">${pin}</span></td></tr>
+    </table>
+    <p style="margin:0 0 6px;font-size:13px;color:#5A5358;line-height:1.7">
+      <strong>1.</strong> Open the link (on your phone: Share &rarr; Add to Home Screen)<br>
+      <strong>2.</strong> Enter your PIN &mdash; that's the whole login</p>
+    <p style="margin:12px 0 0;font-size:12px;color:#938C90">Keep your PIN private &mdash; you can change it any time from the sidebar.</p>`);
+  return { subject, html };
+}
+
 function gameChanges(oldG, newG) {
   const ch = [];
   if (oldG.date !== newG.date)       ch.push({ field: "Date",  from: oldG.date || "—",      to: newG.date || "—" });
@@ -3862,6 +3894,19 @@ function UsersManager({ users, upUsers }) {
   const [deleting,      setDeleting]      = useState(false);
 
   const nonAdmin = users.filter(u => u.role !== "admin");
+  const [inviting, setInviting] = useState(null);
+  const [invited, setInvited]   = useState({});
+  const inviteUser = async (u) => {
+    if (!u.email) { reportSaveError(`${u.name} has no email on file — edit the user to add one.`); return; }
+    setInviting(u.id);
+    const r = await adminPins("list", { table:"users" });
+    const pin = r ? Object.fromEntries(r.pins.map(x => [x.id, x.pin]))[u.id] : null;
+    if (!pin) { reportSaveError(`${u.name} has no PIN set yet.`); setInviting(null); return; }
+    const { subject, html } = buildUserInviteEmail(u, pin);
+    const ok = await sendEmail({ to: u.email, subject, html });
+    if (ok) setInvited(p => ({ ...p, [u.id]: true }));
+    setInviting(null);
+  };
 
   const ROLE_LABEL = { scheduler:"Field Scheduler", staff:"Staff", "fieldmanager":"Field Manager", referee:"Referee Assigner" };
 
@@ -3907,6 +3952,13 @@ function UsersManager({ users, upUsers }) {
                 {u.email && <div style={{ fontSize:12, color:C.sub, marginTop:2 }}>{u.email}</div>}
               </div>
               <div style={{ display:"flex", gap:4 }}>
+                <button onClick={() => inviteUser(u)} disabled={!!inviting}
+                  title={u.email ? "Email this person their app link + PIN" : "No email on file"}
+                  style={{ border:`1.5px solid ${invited[u.id] ? "#10B981" : C.border}`, background:C.white,
+                    color: invited[u.id] ? "#10B981" : (u.email ? C.red : C.muted),
+                    borderRadius:8, padding:"4px 10px", fontSize:11.5, fontWeight:700, cursor:"pointer" }}>
+                  {inviting === u.id ? "…" : invited[u.id] ? "Invited ✓" : "Invite"}
+                </button>
                 <IconBtn onClick={() => setModal(u)} title="Edit" icon="ti-pencil" />
                 <IconBtn onClick={() => setDeleteTarget(u)} title="Remove" icon="ti-trash" danger />
               </div>
