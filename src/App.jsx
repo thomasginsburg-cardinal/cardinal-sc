@@ -495,6 +495,9 @@ function CSCTheme() {
       }
 
       *{box-sizing:border-box;}
+      /* neutralize Vite starter-template CSS (index.css) that centers/pads #root */
+      #root{ text-align:left; max-width:none; width:100%; margin:0; padding:0; display:block; }
+      body{ display:block; place-items:unset; margin:0; }
       body{font-family:var(--font-body); color:var(--ink); background:var(--canvas);
         -webkit-font-smoothing:antialiased;}
       button{font-family:var(--font-body);}
