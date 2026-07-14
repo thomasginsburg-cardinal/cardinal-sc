@@ -328,12 +328,12 @@ const mapLeague = {
   fromRow: r => ({ id:r.id, name:r.name, sport:r.sport, ageGroups:r.age_groups ?? [] }),
 };
 const mapUser = {   // NOTE: pin column is server-only (admin-pins function)
-  toRow:   u => ({ id:u.id, name:u.name, role:u.role, email:u.email??null }),
-  fromRow: r => ({ id:r.id, name:r.name, role:r.role, email:r.email??"" }),
+  toRow:   u => ({ id:u.id, name:u.name, role:u.role, email:u.email??null, invited_at:u.invitedAt??null }),
+  fromRow: r => ({ id:r.id, name:r.name, role:r.role, email:r.email??"", invitedAt:r.invited_at??"" }),
 };
 const mapTeam = {   // NOTE: pin column is server-only (admin-pins function)
-  toRow:   t => ({ id:t.id, name:t.name, age_group:t.ageGroup, coach_name:t.coachName, coach_email:t.coachEmail??null, league_id:t.leagueId, crossbar_code:t.crossbarCode??null }),
-  fromRow: r => ({ id:r.id, name:r.name, ageGroup:r.age_group, coachName:r.coach_name, coachEmail:r.coach_email??"", leagueId:r.league_id, crossbarCode:r.crossbar_code??"" }),
+  toRow:   t => ({ id:t.id, name:t.name, age_group:t.ageGroup, coach_name:t.coachName, coach_email:t.coachEmail??null, league_id:t.leagueId, crossbar_code:t.crossbarCode??null, invited_at:t.invitedAt??null }),
+  fromRow: r => ({ id:r.id, name:r.name, ageGroup:r.age_group, coachName:r.coach_name, coachEmail:r.coach_email??"", leagueId:r.league_id, crossbarCode:r.crossbar_code??"", invitedAt:r.invited_at??"" }),
 };
 const mapLining = {
   toRow:   l => ({ id:l.id, field_id:l.fieldId, lined_at:l.linedAt, lined_by:l.linedBy??null }),
@@ -853,8 +853,8 @@ export default function App() {
           { data: liData },
         ] = await Promise.all([
           sb.from("leagues").select("*"),
-          sb.from("users").select("id,name,role,email"),
-          sb.from("teams").select("id,name,age_group,coach_name,coach_email,league_id,crossbar_code"),
+          sb.from("users").select("id,name,role,email,invited_at"),
+          sb.from("teams").select("id,name,age_group,coach_name,coach_email,league_id,crossbar_code,invited_at"),
           sb.from("fields").select("*"),
           sb.from("games").select("*"),
           sb.from("blocked").select("*"),
@@ -1159,16 +1159,26 @@ function TeamsManager({ teams, upTeams, activeLeagueId, activeLeague }) {
 
   const handleSave = async (fromForm) => {
     const { pin, ...team } = fromForm;
+    const isNewTeam = !team.id;
     const id = team.id || uid();
     await upTeams(team.id
       ? teams.map(t => t.id===id ? { ...t, ...team } : t)
       : [...teams, { ...team, id, leagueId:activeLeagueId }]);
     if (pin) await adminPins("set", { table:"teams", id, pin });
     setModal(null);
+    // new team with an email → offer the welcome email as part of the flow
+    if (isNewTeam && fromForm.coachEmail && pin) {
+      setConfirm({
+        title: "Send welcome email?",
+        detail: `${fromForm.name} — email ${fromForm.coachName || "the coach"} their app link and PIN now?`,
+        message: "You can also do this later with the team card's Invite button.",
+        confirmLabel: "Send welcome email",
+        onConfirm: () => inviteOne({ ...fromForm, id }),
+      });
+    }
   };
   const [pinMap, setPinMap] = useState(null);   // id -> pin, when revealed
-  const [inviting, setInviting] = useState(null);   // null | "one:<id>" | "bulk:<i>/<n>"
-  const [invited, setInvited]   = useState({});     // id -> true (this session)
+  const [inviting, setInviting] = useState(null);   // null | "one:<id>" | "bulk:<i>/<n>" | "done:<s>/<n>"
   const fetchPins = async () => {
     if (pinMap) return pinMap;
     const r = await adminPins("list", { table:"teams" });
@@ -1182,33 +1192,46 @@ function TeamsManager({ teams, upTeams, activeLeagueId, activeLeague }) {
     if (!pin) { reportSaveError(`${team.name} has no PIN set yet — edit the team and generate one.`); setInviting(null); return; }
     const { subject, html } = buildInviteEmail(team, pin);
     const ok = await sendEmail({ to: team.coachEmail, subject, html });
-    if (ok) setInvited(p => ({ ...p, [team.id]: true }));
+    if (ok) {
+      const stamp = new Date().toISOString();
+      await upTeams(teams.map(tm => tm.id === team.id ? { ...tm, invitedAt: stamp } : tm));
+    }
     setInviting(null);
   };
   const inviteAll = () => {
-    const withEmail = teams.filter(tm => tm.coachEmail);
-    const skipped = teams.length - withEmail.length;
+    const target  = teams.filter(tm => tm.coachEmail && !tm.invitedAt);
+    const already = teams.filter(tm => tm.invitedAt).length;
+    const noEmail = teams.filter(tm => !tm.coachEmail && !tm.invitedAt).length;
+    if (!target.length) {
+      reportSaveError(noEmail
+        ? `No one to invite — ${noEmail} team${noEmail===1?" has":"s have"} no coach email, the rest are already invited.`
+        : "Everyone with an email has already been invited. Use a card's Invited ✓ button to re-send to one coach.");
+      return;
+    }
     setConfirm({
       title: "Email invites to coaches",
-      detail: `${withEmail.length} coach${withEmail.length===1?"":"es"} will receive their app link and PIN.`,
-      sub: skipped ? `${skipped} team${skipped===1?"":"s"} skipped (no coach email on file).` : "",
+      detail: `${target.length} coach${target.length===1?"":"es"} will receive their app link and PIN.`,
+      sub: [already ? `${already} already invited — skipped.` : "",
+            noEmail ? `${noEmail} without a coach email — skipped.` : ""].filter(Boolean).join(" "),
       message: "Each email contains that team's PIN. Send?",
       confirmLabel: "Send invites",
       onConfirm: async () => {
         const pins = await fetchPins();
         if (!pins) return;
-        let sent = 0;
-        for (let i = 0; i < withEmail.length; i++) {
-          const tm = withEmail[i];
-          setInviting(`bulk:${i + 1}/${withEmail.length}`);
+        let sent = 0; const stamps = {};
+        for (let i = 0; i < target.length; i++) {
+          const tm = target[i];
+          setInviting(`bulk:${i + 1}/${target.length}`);
           if (pins[tm.id]) {
             const { subject, html } = buildInviteEmail(tm, pins[tm.id]);
             const ok = await sendEmail({ to: tm.coachEmail, subject, html });
-            if (ok) { sent++; setInvited(p => ({ ...p, [tm.id]: true })); }
+            if (ok) { sent++; stamps[tm.id] = new Date().toISOString(); }
           }
           await new Promise(res => setTimeout(res, 650));   // respect Resend rate limits
         }
-        setInviting(`done:${sent}/${withEmail.length}`);
+        if (Object.keys(stamps).length)
+          await upTeams(teams.map(tm => stamps[tm.id] ? { ...tm, invitedAt: stamps[tm.id] } : tm));
+        setInviting(`done:${sent}/${target.length}`);
         setTimeout(() => setInviting(cur => cur?.startsWith("done") ? null : cur), 6000);
       },
     });
@@ -1276,11 +1299,12 @@ function TeamsManager({ teams, upTeams, activeLeagueId, activeLeague }) {
                     </div>
                     <div style={{ display:"flex", gap:4 }}>
                       <button onClick={() => inviteOne(team)} disabled={!!inviting}
-                        title={team.coachEmail ? "Email this coach their app link + PIN" : "No coach email on file"}
-                        style={{ border:`1.5px solid ${invited[team.id] ? "#10B981" : C.border}`, background:C.white,
-                          color: invited[team.id] ? "#10B981" : (team.coachEmail ? C.red : C.muted),
+                        title={team.invitedAt ? `Invited ${new Date(team.invitedAt).toLocaleDateString()} — click to re-send`
+                          : team.coachEmail ? "Email this coach their app link + PIN" : "No coach email on file"}
+                        style={{ border:`1.5px solid ${team.invitedAt ? "#10B981" : C.border}`, background:C.white,
+                          color: team.invitedAt ? "#10B981" : (team.coachEmail ? C.red : C.muted),
                           borderRadius:8, padding:"4px 10px", fontSize:11.5, fontWeight:700, cursor:"pointer" }}>
-                        {inviting === "one:"+team.id ? "…" : invited[team.id] ? "Invited ✓" : "Invite"}
+                        {inviting === "one:"+team.id ? "…" : team.invitedAt ? "Invited ✓" : "Invite"}
                       </button>
                       <IconBtn onClick={() => setModal(team)} title="Edit" icon="ti-pencil" />
                       <IconBtn onClick={() => handleDelete(team)} title="Delete" icon="ti-trash" danger />
@@ -3895,7 +3919,7 @@ function UsersManager({ users, upUsers }) {
 
   const nonAdmin = users.filter(u => u.role !== "admin");
   const [inviting, setInviting] = useState(null);
-  const [invited, setInvited]   = useState({});
+  const [invitePrompt, setInvitePrompt] = useState(null);   // user pending welcome email
   const inviteUser = async (u) => {
     if (!u.email) { reportSaveError(`${u.name} has no email on file — edit the user to add one.`); return; }
     setInviting(u.id);
@@ -3904,7 +3928,10 @@ function UsersManager({ users, upUsers }) {
     if (!pin) { reportSaveError(`${u.name} has no PIN set yet.`); setInviting(null); return; }
     const { subject, html } = buildUserInviteEmail(u, pin);
     const ok = await sendEmail({ to: u.email, subject, html });
-    if (ok) setInvited(p => ({ ...p, [u.id]: true }));
+    if (ok) {
+      const stamp = new Date().toISOString();
+      await upUsers(users.map(x => x.id === u.id ? { ...x, invitedAt: stamp } : x));
+    }
     setInviting(null);
   };
 
@@ -3912,12 +3939,14 @@ function UsersManager({ users, upUsers }) {
 
   const handleSave = async (fromForm) => {
     const { pin, ...u } = fromForm;
+    const isNewUser = !u.id;
     const id = u.id || uid();
     await upUsers(u.id
       ? users.map(x => x.id===id ? { ...x, ...u } : x)
       : [...users, { ...u, id }]);
     if (pin) await adminPins("set", { table:"users", id, pin });
     setModal(null);
+    if (isNewUser && fromForm.email && pin) setInvitePrompt({ ...fromForm, id });
   };
   const [pinMap, setPinMap] = useState(null);
   const togglePins = async () => {
@@ -3953,11 +3982,12 @@ function UsersManager({ users, upUsers }) {
               </div>
               <div style={{ display:"flex", gap:4 }}>
                 <button onClick={() => inviteUser(u)} disabled={!!inviting}
-                  title={u.email ? "Email this person their app link + PIN" : "No email on file"}
-                  style={{ border:`1.5px solid ${invited[u.id] ? "#10B981" : C.border}`, background:C.white,
-                    color: invited[u.id] ? "#10B981" : (u.email ? C.red : C.muted),
+                  title={u.invitedAt ? `Invited ${new Date(u.invitedAt).toLocaleDateString()} — click to re-send`
+                    : u.email ? "Email this person their app link + PIN" : "No email on file"}
+                  style={{ border:`1.5px solid ${u.invitedAt ? "#10B981" : C.border}`, background:C.white,
+                    color: u.invitedAt ? "#10B981" : (u.email ? C.red : C.muted),
                     borderRadius:8, padding:"4px 10px", fontSize:11.5, fontWeight:700, cursor:"pointer" }}>
-                  {inviting === u.id ? "…" : invited[u.id] ? "Invited ✓" : "Invite"}
+                  {inviting === u.id ? "…" : u.invitedAt ? "Invited ✓" : "Invite"}
                 </button>
                 <IconBtn onClick={() => setModal(u)} title="Edit" icon="ti-pencil" />
                 <IconBtn onClick={() => setDeleteTarget(u)} title="Remove" icon="ti-trash" danger />
@@ -3986,6 +4016,16 @@ function UsersManager({ users, upUsers }) {
       )}
 
       {/* Delete confirmation modal */}
+      {invitePrompt && (
+        <ConfirmModal confirm={{
+          title: "Send welcome email?",
+          detail: `${invitePrompt.name} — email them their app link and PIN now?`,
+          message: "You can also do this later with their Invite button.",
+          confirmLabel: "Send welcome email",
+          onConfirm: () => inviteUser(invitePrompt),
+        }} onClose={() => setInvitePrompt(null)} />
+      )}
+
       {deleteTarget && (
         <Modal title="Remove User" onClose={() => !deleting && setDeleteTarget(null)}>
           <div style={{ display:"flex", flexDirection:"column", gap:18 }}>
