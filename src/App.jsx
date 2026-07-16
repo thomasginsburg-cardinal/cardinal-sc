@@ -127,7 +127,8 @@ function findFieldConflicts({ fieldId, date, time, endTime, excludeGameId }, gam
   practices.forEach(p => {
     if (p.date !== date || p.fieldId !== fieldId) return;
     const bs = timeToMin(p.time);
-    if (hit(bs, bs >= 0 ? bs + 60 : -1)) out.push(`${p.time || "?"} practice: ${p.teamName || "Team"}`);
+    const be = p.endTime ? timeToMin(p.endTime) : (bs >= 0 ? bs + 60 : -1);
+    if (hit(bs, be)) out.push(`${p.time || "?"} practice: ${p.teamName || "Team"}`);
   });
   blocked.forEach(b => {
     if (b.date !== date || b.fieldId !== fieldId) return;
@@ -152,7 +153,8 @@ function blockNotify(entries, games, practices, teams, users, fields) {
     practices.forEach(p => {
       if (p.fieldId !== en.fieldId || p.date !== en.date) return;
       const bs = timeToMin(p.time);
-      if (bs >= 0 && bs < e0(en) && s0(en) < bs + 60) affP.push(p);
+      const be = p.endTime ? timeToMin(p.endTime) : bs + 60;
+      if (bs >= 0 && bs < e0(en) && s0(en) < be) affP.push(p);
     });
   });
   if (!affG.length && !affP.length) return null;
@@ -392,14 +394,16 @@ const mapPractice = {
     id:p.id,         team_id:p.teamId,         team_name:p.teamName,
     coach_name:p.coachName??null,
     field_id:p.fieldId,  field_name:p.fieldName,
-    date:p.date,     time:p.time,              age_group:p.ageGroup,
+    date:p.date,     time:p.time,              end_time:p.endTime??null,
+    age_group:p.ageGroup,
     notes:p.notes??null, league_id:p.leagueId??null,
   }),
   fromRow: r => ({
     id:r.id,         teamId:r.team_id,         teamName:r.team_name,
     coachName:r.coach_name??"",
     fieldId:r.field_id,  fieldName:r.field_name,
-    date:r.date,     time:r.time,              ageGroup:r.age_group,
+    date:r.date,     time:r.time,              endTime:r.end_time??"",
+    ageGroup:r.age_group,
     notes:r.notes??"",   leagueId:r.league_id??"",
   }),
 };
@@ -1130,13 +1134,13 @@ function AdminDashboard(props) {
       {/* ─ Content ─ */}
       <div className="csc-main" style={{ flex:1, overflow:"auto", padding:28 }}>
         {tab==="teams"     && <TeamsManager    {...adminProps} />}
-        {tab==="fields"    && <FieldsManager   {...adminProps} />}
-        {tab==="schedule"  && <ScheduleViewer  {...adminProps} />}
+        {tab==="fields"    && <FieldsManager   {...adminProps} games={props.games} practices={props.practices} />}
+        {tab==="schedule"  && <ScheduleViewer  {...adminProps} allGames={props.games} allPractices={props.practices} />}
         {tab==="refview"   && <RefereeSchedule games={leagueGames} blocked={blocked} fields={fields} />}
         {tab==="crossbar"  && <CrossbarExport teams={teams} fields={fields} games={games} practices={practices} upTeams={props.upTeams} upFields={props.upFields} />}
-        {tab==="generator" && <ScheduleGenerator {...adminProps} onDone={() => setTab("schedule")} />}
+        {tab==="generator" && <ScheduleGenerator {...adminProps} allGames={props.games} allPractices={props.practices} onDone={() => setTab("schedule")} />}
         {tab==="practices" && <PracticesAdmin  {...adminProps} />}
-        {tab==="requests"  && <SchedulerRequests {...adminProps} />}
+        {tab==="requests"  && <SchedulerRequests {...adminProps} allGames={props.games} allPractices={props.practices} />}
         {tab==="leagues"   && <LeaguesManager  {...props} />}
         {tab==="users"     && <UsersManager    {...props} />}
       </div>
@@ -1909,7 +1913,10 @@ function NotifyModal({ kind, game = {}, changes = [], recipients = [], custom, o
 }
 
 function ScheduleViewer({ games, practices = [], blocked = [], fields = [], teams = [], users = [],
+                          allGames = null, allPractices = null,
                           upGames, upPractices, upBlocked, activeLeagueId, activeLeague }) {
+  // conflict machinery must see EVERY league's bookings — fields are shared
+  const scanGames = allGames || games, scanPractices = allPractices || practices;
   const today      = new Date().toISOString().split("T")[0];
   const [view,     setView]     = useState("calendar");
   const [selDate,  setSelDate]  = useState(today);
@@ -2004,12 +2011,50 @@ function ScheduleViewer({ games, practices = [], blocked = [], fields = [], team
 
   // Manually add a single game (for Travel/City teams whose games aren't generated)
   const savePractice = async (p) => {
-    const team = teams.find(tm => tm.id === p.teamId);
-    const practice = { ...p, id: p.id || uid(), leagueId: activeLeagueId,
-      teamName: team?.name || p.teamName || "", coachName: team?.coachName || "",
-      ageGroup: team?.ageGroup || p.ageGroup || "" };
-    const old = p.id ? practices.find(x => x.id === p.id) : null;
-    await upPractices(p.id ? practices.map(x => x.id===p.id ? practice : x) : [...practices, practice]);
+    const { repeat, ...pv } = p;
+    const team = teams.find(tm => tm.id === pv.teamId);
+    const base = { ...pv, leagueId: activeLeagueId,
+      teamName: team?.name || pv.teamName || "", coachName: team?.coachName || "",
+      ageGroup: team?.ageGroup || pv.ageGroup || "" };
+
+    if (repeat && !pv.id) {   // ── recurring series ──
+      const dates = expandWeeklyDates(pv.date, repeat.until, repeat.days);
+      const plan = dates.map(d => ({ date: d,
+        clash: findFieldConflicts({ fieldId: pv.fieldId, date: d, time: pv.time, endTime: pv.endTime },
+          scanGames, scanPractices, blocked, 60)[0] || null }));
+      const create = plan.filter(x => !x.clash), skipped = plan.filter(x => x.clash);
+      if (!create.length) {
+        reportSaveError("Every date in that series conflicts with existing bookings or blocks.");
+        return;
+      }
+      setPracticeModal(null);
+      const fname = fields.find(f => f.id === pv.fieldId)?.name || "";
+      setConfirm({
+        title: "Create recurring practices",
+        detail: `${base.teamName}: ${create.length} session${create.length > 1 ? "s" : ""} · ${pv.time}${pv.endTime ? `–${pv.endTime}` : ""} · ${fname}`,
+        sub: skipped.length ? `Skipping ${skipped.length} conflicting date${skipped.length > 1 ? "s" : ""}: ${skipped.slice(0, 3).map(x => x.date).join(", ")}${skipped.length > 3 ? " …" : ""}` : "",
+        message: "Each session is its own practice, so single dates can be moved or cancelled later (with notices).",
+        confirmLabel: `Create ${create.length} practices`,
+        onConfirm: async () => {
+          const rows = create.map(x => ({ ...base, id: uid(), date: x.date }));
+          await upPractices([...practices, ...rows]);
+          const recipients = practiceRecipients(base, teams, users);
+          if (recipients.length) {
+            const { subject, html } = buildSeriesEmail(base, rows, skipped, fname);
+            setNotify({ kind: "new", game: { ...base, _practice: true }, changes: [], recipients,
+              custom: { title: "Notify about practice schedule",
+                headline: `${base.teamName} — Practice series`,
+                subline: `${rows.length} sessions · ${pv.time}${pv.endTime ? `–${pv.endTime}` : ""} · ${fname}`,
+                email: { subject, html } } });
+          }
+        },
+      });
+      return;
+    }
+
+    const practice = { ...base, id: pv.id || uid() };
+    const old = pv.id ? practices.find(x => x.id === pv.id) : null;
+    await upPractices(pv.id ? practices.map(x => x.id === pv.id ? practice : x) : [...practices, practice]);
     setPracticeModal(null);
     const recipients = practiceRecipients(practice, teams, users);
     if (recipients.length) {
@@ -2394,7 +2439,7 @@ function ScheduleViewer({ games, practices = [], blocked = [], fields = [], team
       {gameModal !== null && (
         <Modal title={gameModal.id ? "Edit Game" : "Add Game"} onClose={() => setGameModal(null)}>
           <GameForm initial={gameModal} teams={teams} fields={fields}
-            games={games} practices={practices} blocked={blocked}
+            games={scanGames} practices={scanPractices} blocked={blocked}
             activeLeague={activeLeague} onSave={saveGame} onClose={() => setGameModal(null)} />
         </Modal>
       )}
@@ -2402,7 +2447,7 @@ function ScheduleViewer({ games, practices = [], blocked = [], fields = [], team
       {practiceModal !== null && (
         <Modal title="Add Practice" onClose={() => setPracticeModal(null)}>
           <PracticeForm initial={practiceModal} teams={teams} fields={fields} blocked={blocked}
-            games={games} allPractices={practices} onSave={savePractice} onClose={() => setPracticeModal(null)} />
+            games={scanGames} allPractices={scanPractices} onSave={savePractice} onClose={() => setPracticeModal(null)} />
         </Modal>
       )}
 
@@ -2497,7 +2542,8 @@ function GameForm({ initial, teams, fields, activeLeague, games = [], practices 
                        when:`${g.time || "?"}${g.endTime ? `–${g.endTime}` : ""}`, hit: overlaps(bs, be) }; }),
           ...practices.filter(p => p.date === v.date && p.fieldId === v.fieldId)
             .map(p => { const bs = timeToMin(p.time);
-              return { label:`${p.teamName || "Team"} practice`, when: p.time || "?", hit: overlaps(bs, bs >= 0 ? bs + 60 : -1) }; }),
+              const be = p.endTime ? timeToMin(p.endTime) : (bs >= 0 ? bs + 60 : -1);
+              return { label:`${p.teamName || "Team"} practice`, when:`${p.time || "?"}${p.endTime ? `–${p.endTime}` : ""}`, hit: overlaps(bs, be) }; }),
           ...blocked.filter(b => b.date === v.date && b.fieldId === v.fieldId)
             .map(b => { const bs = b.startTime ? timeToMin(b.startTime) : 0, be = b.endTime ? timeToMin(b.endTime) : 1440;
               return { label: b.reason || "Field blocked", when: b.startTime ? `${b.startTime}–${b.endTime || ""}` : "all day", hit: overlaps(bs, be) }; }),
@@ -2589,7 +2635,7 @@ function from24(hhmm) {
 /* ═══════════════════════════════════════════════════════════
    SCHEDULE GENERATOR
 ═══════════════════════════════════════════════════════════ */
-function ScheduleGenerator({ teams, fields, games, practices = [], blocked = [], upGames, onDone, activeLeague, activeLeagueId }) {
+function ScheduleGenerator({ teams, fields, games, practices = [], blocked = [], allGames = null, allPractices = null, upGames, onDone, activeLeague, activeLeagueId }) {
   const leagueAGs = activeLeague?.ageGroups || AGE_GROUPS;
   const fmtMap    = getFormatMap(activeLeague);
 
@@ -2669,7 +2715,7 @@ function ScheduleGenerator({ teams, fields, games, practices = [], blocked = [],
     if (!conflictAck) {
       const clashes = [];
       preview.forEach(g => {
-        const c = findFieldConflicts(g, games, practices, blocked);
+        const c = findFieldConflicts(g, allGames || games, allPractices || practices, blocked);
         if (c.length) clashes.push(`${g.date} ${g.time} on ${fields.find(f=>f.id===g.fieldId)?.name || "field"} — ${c[0]}`);
       });
       if (clashes.length) {
@@ -3413,9 +3459,40 @@ function PracticeCard({ practice: p, onEdit, onDelete, past }) {
   );
 }
 
+function expandWeeklyDates(start, until, days) {   // days: 0=Sun … 6=Sat
+  const out = [];
+  const d = new Date(start + "T12:00:00");
+  const end = new Date(until + "T12:00:00");
+  while (d <= end && out.length < 60) {   // 60-session safety cap
+    if (days.includes(d.getDay())) out.push(d.toISOString().slice(0, 10));
+    d.setDate(d.getDate() + 1);
+  }
+  return out;
+}
+function buildSeriesEmail(base, rows, skipped, fieldName) {
+  const range = `${base.time}${base.endTime ? `–${base.endTime}` : ""}`;
+  const subject = `Practice schedule: ${base.teamName} — ${rows.length} sessions`;
+  const list = rows.map(r => `<tr><td style="padding:4px 0;font-size:13px;color:#231F20">${r.date}</td>
+    <td style="padding:4px 0;font-size:13px;color:#938C90">${range}</td></tr>`).join("");
+  const html = cscEmailBrand("Practice schedule", `
+    <div style="font-size:19px;font-weight:bold;color:#231F20;margin-bottom:6px">${base.teamName}</div>
+    <p style="margin:0 0 14px;color:#231F20;font-size:14px">${range} &middot; ${fieldName}</p>
+    <table cellpadding="0" cellspacing="0" style="width:100%">${list}</table>
+    ${skipped.length ? `<p style="margin:14px 0 0;font-size:12.5px;color:#D02350">
+      Skipped (field already booked): ${skipped.map(s => s.date).join(", ")}</p>` : ""}
+    <p style="margin-top:14px;color:#938C90;font-size:12px">Single sessions may still move — you'll get a notice if one does.</p>`);
+  return { subject, html };
+}
+function pracEnd(time, mins) {
+  const s = timeToMin(time);
+  if (s < 0) return "";
+  const tot = s + (mins || 60);
+  return from24(`${String(Math.floor(tot/60)%24).padStart(2,"0")}:${String(tot%60).padStart(2,"0")}`);
+}
 function PracticeForm({ initial, fields, blocked, games, allPractices, teamId, teams, onSave, onClose }) {
   const [v, setV] = useState({
-    date:"", time:"5:00 PM", fieldId:"", fieldName:"", duration:60, notes:"", ...initial
+    date:"", time:"5:00 PM", fieldId:"", fieldName:"", duration:60, notes:"",
+    repeat:false, repeatDays:[], repeatUntil:"", ...initial
   });
   const set = k => e => setV(p => ({...p, [k]:e.target.value}));
 
@@ -3450,7 +3527,8 @@ function PracticeForm({ initial, fields, blocked, games, allPractices, teamId, t
     return s >= 0 && s < be && bs < s + 60;
   });
   const valid = v.date && v.time && v.fieldId && (!teams || v.teamId)
-    && (!blockHit || overrideBlock);
+    && (!blockHit || overrideBlock)
+    && (!v.repeat || (v.repeatDays.length && v.repeatUntil));
 
   return (
     <div style={{ display:"flex", flexDirection:"column", gap:16 }}>
@@ -3472,10 +3550,50 @@ function PracticeForm({ initial, fields, blocked, games, allPractices, teamId, t
           onChange={set("time")} placeholder="e.g. 5:00 PM" />
       </div>
 
-      <div style={{ padding:"10px 14px", background:"#F0FDF4", border:"1px solid #86EFAC",
-        borderRadius:8, fontSize:13, color:"#166534", display:"flex", alignItems:"center", gap:8 }}>
-        <strong>Duration: 1 hour</strong> &nbsp;(fixed for all rec practices)
+      <div>
+        <Label>DURATION</Label>
+        <div style={{ display:"flex", gap:8, alignItems:"center", marginTop:8 }}>
+          {[["1 hr",60],["1.5 hr",90],["2 hr",120]].map(([lbl,mins]) => (
+            <button key={mins} type="button" onClick={() => setV(p => ({ ...p, duration:mins }))}
+              style={{ padding:"7px 16px", borderRadius:20, fontSize:13, fontWeight:600, cursor:"pointer",
+                border:`1.5px solid ${v.duration===mins ? C.red : C.border}`,
+                background: v.duration===mins ? C.red : C.white,
+                color: v.duration===mins ? C.white : C.sub }}>{lbl}</button>
+          ))}
+          <span style={{ fontSize:12, color:C.muted }}>
+            {v.time ? `ends ${pracEnd(v.time, v.duration)}` : ""}</span>
+        </div>
       </div>
+
+      {teams && !initial?.id && (
+        <div>
+          <label style={{ display:"flex", alignItems:"center", gap:8, fontSize:13.5, fontWeight:600,
+            color:C.text, cursor:"pointer" }}>
+            <input type="checkbox" checked={v.repeat} onChange={e => setV(p => ({ ...p,
+              repeat: e.target.checked,
+              repeatDays: e.target.checked && !p.repeatDays.length && p.date
+                ? [new Date(p.date + "T12:00:00").getDay()] : p.repeatDays }))} />
+            Repeats weekly
+          </label>
+          {v.repeat && (
+            <div style={{ marginTop:10, display:"flex", flexDirection:"column", gap:10 }}>
+              <div style={{ display:"flex", gap:6 }}>
+                {["Su","Mo","Tu","We","Th","Fr","Sa"].map((d, i) => (
+                  <button key={d} type="button" onClick={() => setV(p => ({ ...p,
+                    repeatDays: p.repeatDays.includes(i)
+                      ? p.repeatDays.filter(x => x !== i) : [...p.repeatDays, i] }))}
+                    style={{ width:38, height:34, borderRadius:9, fontSize:12, fontWeight:700, cursor:"pointer",
+                      border:`1.5px solid ${v.repeatDays.includes(i) ? C.red : C.border}`,
+                      background: v.repeatDays.includes(i) ? C.red : C.white,
+                      color: v.repeatDays.includes(i) ? C.white : C.sub }}>{d}</button>
+                ))}
+              </div>
+              <FInput label="Repeat until" type="date" value={v.repeatUntil}
+                onChange={e => setV(p => ({ ...p, repeatUntil: e.target.value }))} />
+            </div>
+          )}
+        </div>
+      )}
 
       <div>
         <Label>FIELD</Label>
@@ -3542,7 +3660,9 @@ function PracticeForm({ initial, fields, blocked, games, allPractices, teamId, t
       )}
 
       <div style={{ display:"flex", gap:10, marginTop:4 }}>
-        <Btn onClick={() => valid && onSave(v)} full disabled={!valid}>Save Practice</Btn>
+        <Btn onClick={() => valid && onSave({ ...v, endTime: pracEnd(v.time, v.duration),
+          repeat: v.repeat ? { days: v.repeatDays, until: v.repeatUntil } : null })} full disabled={!valid}>
+          {v.repeat ? "Create series" : "Save Practice"}</Btn>
         <Btn onClick={onClose} outline>Cancel</Btn>
       </div>
       {!valid && <div style={{ fontSize:12, color:C.muted, textAlign:"center" }}>Select a date, time, and field to continue</div>}
@@ -5019,11 +5139,11 @@ function StaffDashboard(props) {
 
       <div className="csc-main" style={{ flex:1, overflow:"auto", padding:28 }}>
         {tab==="teams"     && <TeamsManager    {...staffProps} />}
-        {tab==="fields"    && <FieldsManager   {...staffProps} />}
-        {tab==="schedule"  && <ScheduleViewer  {...staffProps} />}
-        {tab==="generator" && <ScheduleGenerator {...staffProps} onDone={() => setTab("schedule")} />}
+        {tab==="fields"    && <FieldsManager   {...staffProps} games={props.games} practices={props.practices} />}
+        {tab==="schedule"  && <ScheduleViewer  {...staffProps} allGames={props.games} allPractices={props.practices} />}
+        {tab==="generator" && <ScheduleGenerator {...staffProps} allGames={props.games} allPractices={props.practices} onDone={() => setTab("schedule")} />}
         {tab==="practices" && <PracticesAdmin  {...staffProps} />}
-        {tab==="requests"  && <SchedulerRequests {...staffProps} />}
+        {tab==="requests"  && <SchedulerRequests {...staffProps} allGames={props.games} allPractices={props.practices} />}
         {tab==="leagues"   && <LeaguesManager  {...props} />}
       </div>
     </div>
@@ -5101,7 +5221,7 @@ function SchedulerDashboard({ user, fields, blocked, games, practices, requests,
 }
 
 /* ─── SCHEDULER REQUESTS PANEL ───────────────────────────── */
-function SchedulerRequests({ requests, fields, games, practices, blocked = [], upRequests, upPractices }) {
+function SchedulerRequests({ requests, fields, games, practices, blocked = [], allGames = null, allPractices = null, upRequests, upPractices }) {
   const [filter,  setFilter]  = useState("pending");
   const [modal,   setModal]   = useState(null);
 
@@ -5127,7 +5247,7 @@ function SchedulerRequests({ requests, fields, games, practices, blocked = [], u
     if (decision === "approved") {
       const clash = findFieldConflicts(
         { fieldId: req.fieldId, date: req.date, time: req.startTime, endTime: req.endTime },
-        games, practices, blocked, 60);
+        allGames || games, allPractices || practices, blocked, 60);
       if (clash.length) {
         reportSaveError(`Can't approve — ${req.fieldName} already has ${clash[0]} on ${req.date}. Suggest an alternative time instead.`);
         return;
@@ -5139,7 +5259,8 @@ function SchedulerRequests({ requests, fields, games, practices, blocked = [], u
         teamId:    req.teamId,    teamName:  req.teamName,
         coachName: req.coachName, fieldId:   req.fieldId,
         fieldName: req.fieldName, date:      req.date,
-        time:      req.startTime, ageGroup:  req.ageGroup,
+        time:      req.startTime, endTime:   req.endTime||"",
+        ageGroup:  req.ageGroup,
         notes:     req.notes||"", leagueId:  req.leagueId||"",
       };
       await upPractices([...practices, practice]);
