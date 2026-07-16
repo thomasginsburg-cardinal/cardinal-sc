@@ -1154,7 +1154,7 @@ function AdminDashboard(props) {
       <div className="csc-main" style={{ flex:1, overflow:"auto", padding:28 }}>
         {tab==="teams"     && <TeamsManager    {...adminProps} />}
         {tab==="fields"    && <FieldsManager   {...adminProps} games={props.games} practices={props.practices} teams={props.teams} />}
-        {tab==="schedule"  && <ScheduleViewer  {...adminProps} allGames={props.games} allPractices={props.practices} />}
+        {tab==="schedule"  && <ScheduleViewer  {...adminProps} allGames={props.games} allPractices={props.practices} allTeams={props.teams} />}
         {tab==="refview"   && <RefereeSchedule games={leagueGames} blocked={blocked} fields={fields} />}
         {tab==="crossbar"  && <CrossbarExport teams={teams} fields={fields} games={games} practices={practices} upTeams={props.upTeams} upFields={props.upFields} />}
         {tab==="generator" && <ScheduleGenerator {...adminProps} allGames={props.games} allPractices={props.practices} onDone={() => setTab("schedule")} />}
@@ -2001,7 +2001,7 @@ function NotifyModal({ kind, game = {}, changes = [], recipients = [], custom, o
 }
 
 function ScheduleViewer({ games, practices = [], blocked = [], fields = [], teams = [], users = [], leagues = [],
-                          allGames = null, allPractices = null,
+                          allGames = null, allPractices = null, allTeams = null,
                           upGames, upPractices, upBlocked, activeLeagueId, activeLeague }) {
   // conflict machinery must see EVERY league's bookings — fields are shared
   const scanGames = allGames || games, scanPractices = allPractices || practices;
@@ -2019,6 +2019,18 @@ function ScheduleViewer({ games, practices = [], blocked = [], fields = [], team
   const [notify,       setNotify]       = useState(null);  // pending change-alert
   const [practiceModal, setPracticeModal] = useState(null);
   const [viewAll, setViewAll] = useState(false);   // whole-club field schedule (read-only)
+  const [quickBlock, setQuickBlock] = useState(null);   // fieldId being blocked from the day view
+  const [qbV, setQbV] = useState({ type:"full", startTime:"", endTime:"", reason:"" });
+  const saveQuickBlock = async () => {
+    if (qbV.type === "window" && (!qbV.startTime || !qbV.endTime)) return;
+    const entry = { id: uid(), fieldId: quickBlock, date: selDate, ...qbV };
+    await upBlocked([...blocked, entry]);
+    const bn = blockNotify([entry], allGames || games, allPractices || practices,
+      allTeams || teams, users, fields);
+    if (bn) setNotify({ kind:"cancel", game:{}, changes:[], recipients: bn.recipients, custom: bn.custom });
+    setQuickBlock(null);
+    setQbV({ type:"full", startTime:"", endTime:"", reason:"" });
+  };
   const dispGames     = viewAll ? scanGames     : games;
   const dispPractices = viewAll ? scanPractices : practices;
   const lgName = (id) => leagues.find(l => l.id === id)?.name || "";
@@ -2319,10 +2331,19 @@ function ScheduleViewer({ games, practices = [], blocked = [], fields = [], team
                           <div style={{ fontSize:13, fontWeight:600, color:C.text }}>{f.name}</div>
                           <div style={{ fontSize:11, color:C.muted }}>{f.location}</div>
                         </div>
-                        <span style={{ fontSize:12, padding:"3px 10px", borderRadius:10, fontWeight:700,
-                          background:`${st.color}18`, color:st.color, flexShrink:0, marginLeft:8 }}>
-                          {st.label}
-                        </span>
+                        <div style={{ display:"flex", alignItems:"center", gap:6, flexShrink:0, marginLeft:8 }}>
+                          <span style={{ fontSize:12, padding:"3px 10px", borderRadius:10, fontWeight:700,
+                            background:`${st.color}18`, color:st.color }}>
+                            {st.label}
+                          </span>
+                          {!viewAll && (
+                            <button onClick={() => setQuickBlock(f.id)} title={`Block ${f.name} on ${date}`}
+                              style={{ border:`1.5px solid ${C.border}`, background:C.white, color:C.red,
+                                borderRadius:7, padding:"3px 9px", fontSize:11, fontWeight:700, cursor:"pointer" }}>
+                              Block
+                            </button>
+                          )}
+                        </div>
                       </div>
                       {fieldEvts.length > 0 && (
                         <div style={{ marginTop:7, paddingLeft:8,
@@ -2597,6 +2618,36 @@ function ScheduleViewer({ games, practices = [], blocked = [], fields = [], team
         <Modal title="Add Practice" onClose={() => setPracticeModal(null)}>
           <PracticeForm initial={practiceModal} teams={teams} fields={fields} blocked={blocked}
             games={scanGames} allPractices={scanPractices} onSave={savePractice} onClose={() => setPracticeModal(null)} />
+        </Modal>
+      )}
+
+      {quickBlock && (
+        <Modal title={`Block ${fields.find(f => f.id === quickBlock)?.name || "field"} — ${fmtDate(selDate)}`}
+          onClose={() => setQuickBlock(null)}>
+          <div style={{ display:"flex", flexDirection:"column", gap:14 }}>
+            <div>
+              <Label>TYPE</Label>
+              <div style={{ display:"flex", gap:8, marginTop:8 }}>
+                <Chip active={qbV.type==="full"} onClick={() => setQbV(p => ({...p, type:"full"}))}>All day</Chip>
+                <Chip active={qbV.type==="window"} onClick={() => setQbV(p => ({...p, type:"window"}))}>Time window</Chip>
+              </div>
+            </div>
+            {qbV.type === "window" && (
+              <div style={{ display:"flex", gap:10 }}>
+                <FInput label="Start" type="text" value={qbV.startTime}
+                  onChange={e => setQbV(p => ({...p, startTime:e.target.value}))} placeholder="e.g. 5:00 PM" />
+                <FInput label="End" type="text" value={qbV.endTime}
+                  onChange={e => setQbV(p => ({...p, endTime:e.target.value}))} placeholder="e.g. 8:00 PM" />
+              </div>
+            )}
+            <FInput label="Reason" value={qbV.reason}
+              onChange={e => setQbV(p => ({...p, reason:e.target.value}))} placeholder="e.g. Rain — grounds closed" />
+            <div style={{ display:"flex", gap:10 }}>
+              <Btn full onClick={saveQuickBlock}
+                disabled={qbV.type==="window" && (!qbV.startTime || !qbV.endTime)}>Block field</Btn>
+              <Btn outline onClick={() => setQuickBlock(null)}>Cancel</Btn>
+            </div>
+          </div>
         </Modal>
       )}
 
@@ -5293,7 +5344,7 @@ function StaffDashboard(props) {
       <div className="csc-main" style={{ flex:1, overflow:"auto", padding:28 }}>
         {tab==="teams"     && <TeamsManager    {...staffProps} />}
         {tab==="fields"    && <FieldsManager   {...staffProps} games={props.games} practices={props.practices} teams={props.teams} />}
-        {tab==="schedule"  && <ScheduleViewer  {...staffProps} allGames={props.games} allPractices={props.practices} />}
+        {tab==="schedule"  && <ScheduleViewer  {...staffProps} allGames={props.games} allPractices={props.practices} allTeams={props.teams} />}
         {tab==="generator" && <ScheduleGenerator {...staffProps} allGames={props.games} allPractices={props.practices} onDone={() => setTab("schedule")} />}
         {tab==="practices" && <PracticesAdmin  {...staffProps} />}
         {tab==="requests"  && <SchedulerRequests {...staffProps} allGames={props.games} allPractices={props.practices} />}
