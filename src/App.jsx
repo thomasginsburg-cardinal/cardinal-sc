@@ -176,9 +176,12 @@ function blockNotify(entries, games, practices, teams, users, fields) {
   const html = cscEmailBrand("Field unavailable", `
     <div style="font-size:19px;font-weight:bold;color:#231F20;margin-bottom:6px">${f?.name || "Field"}</div>
     <p style="margin:0 0 14px;color:#231F20;font-size:14px">${dates.join(", ")} &middot; ${windowTxt}${reason ? ` &mdash; ${reason}` : ""}</p>
-    <p style="margin:0 0 8px;color:#938C90;font-size:12px;font-weight:bold;letter-spacing:1px">YOUR AFFECTED EVENTS</p>
+    <p style="margin:0 0 8px;color:#938C90;font-size:12px;font-weight:bold;letter-spacing:1px">YOUR AFFECTED EVENTS — THESE CANNOT HAPPEN AS SCHEDULED</p>
     <table cellpadding="0" cellspacing="0" style="width:100%">${list}</table>
-    <p style="margin-top:14px;color:#5A5358;font-size:13px">Your league scheduler will follow up with new times.</p>`);
+    <p style="margin-top:14px;color:#231F20;font-size:13.5;line-height:1.6">
+      <strong>What to do:</strong> please plan on these being cancelled. Log in at
+      <a href="https://schedule.cardinalsoccerclub.org" style="color:#D02350;font-weight:bold">schedule.cardinalsoccerclub.org</a>
+      to request a new practice time, or our scheduler will follow up with rescheduled times.</p>`);
   return { recipients: out,
     custom: { title: "Field blocked — notify affected",
       headline: `${f?.name || "Field"} unavailable`,
@@ -238,6 +241,21 @@ function buildUserInviteEmail(u, pin) {
       <strong>2.</strong> Enter your PIN &mdash; that's the whole login</p>
     <p style="margin:12px 0 0;font-size:12px;color:#938C90">Keep your PIN private &mdash; you can change it any time from the sidebar.</p>`);
   return { subject, html };
+}
+
+/* Is this event's field blocked (a real closure, not an imported entry) at its time? */
+function isFieldClosed(x, blocked = []) {
+  const s = timeToMin(x.time);
+  const e = x.endTime ? timeToMin(x.endTime) : (s >= 0 ? s + 60 : -1);
+  return blocked.some(b => {
+    if (b.eventType || b.fieldId !== x.fieldId || b.date !== x.date) return false;
+    const bs = b.startTime ? timeToMin(b.startTime) : 0, be = b.endTime ? timeToMin(b.endTime) : 1440;
+    return s < 0 ? true : (s < be && bs < e);
+  });
+}
+function ClosedBadge() {
+  return <span style={{ fontSize:10, padding:"2px 7px", borderRadius:8, background:"#D02350",
+    color:"#fff", fontWeight:700, letterSpacing:0.5, whiteSpace:"nowrap" }}>FIELD CLOSED</span>;
 }
 
 function gameChanges(oldG, newG) {
@@ -1134,7 +1152,7 @@ function AdminDashboard(props) {
       {/* ─ Content ─ */}
       <div className="csc-main" style={{ flex:1, overflow:"auto", padding:28 }}>
         {tab==="teams"     && <TeamsManager    {...adminProps} />}
-        {tab==="fields"    && <FieldsManager   {...adminProps} games={props.games} practices={props.practices} />}
+        {tab==="fields"    && <FieldsManager   {...adminProps} games={props.games} practices={props.practices} teams={props.teams} />}
         {tab==="schedule"  && <ScheduleViewer  {...adminProps} allGames={props.games} allPractices={props.practices} />}
         {tab==="refview"   && <RefereeSchedule games={leagueGames} blocked={blocked} fields={fields} />}
         {tab==="crossbar"  && <CrossbarExport teams={teams} fields={fields} games={games} practices={practices} upTeams={props.upTeams} upFields={props.upFields} />}
@@ -2179,6 +2197,7 @@ function ScheduleViewer({ games, practices = [], blocked = [], fields = [], team
                           )}
                           {isImp && <span style={{ fontSize:10, padding:"1px 6px", borderRadius:8,
                             background:"#EDE9FE", color:"#6D28D9", fontWeight:600 }}>IMPORTED</span>}
+                          {isFieldClosed(x, blocked) && <ClosedBadge />}
                         </div>
                         <div style={{ fontSize:12, color:C.muted, marginTop:3 }}>
                           {x.time?fmtTime(x.time):"—"}{x.endTime?`–${fmtTime(x.endTime)}`:""} · {x.fieldName||"—"}
@@ -2469,6 +2488,7 @@ function ScheduleViewer({ games, practices = [], blocked = [], fields = [], team
                                     }
                                     {isImp&&<span style={{ marginLeft:8, fontSize:10, padding:"1px 6px", borderRadius:8,
                                       background:"#EDE9FE", color:"#6D28D9", fontWeight:600 }}>IMPORTED</span>}
+                                    {isFieldClosed(x, blocked) && <span style={{ marginLeft:8 }}><ClosedBadge /></span>}
                                   </td>
                                   <td style={{ padding:"10px 14px", fontSize:13, color:C.muted }}>{x.fieldName||"—"}</td>
                                   <td style={{ padding:"10px 14px", width:40, textAlign:"right" }}>
@@ -3044,7 +3064,7 @@ function CoachDashboard({ user, teams, fields, games, blocked, practices, upPrac
                     <div style={{ marginBottom:28 }}>
                       <SectionLabel style={{ marginBottom:12 }}>UPCOMING GAMES</SectionLabel>
                       <div style={{ display:"flex", flexDirection:"column", gap:10, marginTop:10 }}>
-                        {upcoming.map(g => <GameCard key={g.id} game={g} teamId={user.teamId} />)}
+                        {upcoming.map(g => <GameCard key={g.id} game={g} teamId={user.teamId} blocked={blocked} />)}
                       </div>
                     </div>
                   )}
@@ -3052,7 +3072,7 @@ function CoachDashboard({ user, teams, fields, games, blocked, practices, upPrac
                     <div>
                       <SectionLabel style={{ marginBottom:12 }}>PAST GAMES</SectionLabel>
                       <div style={{ display:"flex", flexDirection:"column", gap:10, marginTop:10, opacity:0.6 }}>
-                        {past.map(g => <GameCard key={g.id} game={g} teamId={user.teamId} past />)}
+                        {past.map(g => <GameCard key={g.id} game={g} teamId={user.teamId} past blocked={blocked} />)}
                       </div>
                     </div>
                   )}
@@ -3075,7 +3095,8 @@ function CoachDashboard({ user, teams, fields, games, blocked, practices, upPrac
   );
 }
 
-function GameCard({ game, teamId, past }) {
+function GameCard({ game, teamId, past, blocked = [] }) {
+  const closed = isFieldClosed(game, blocked);
   const isHome = game.homeTeamId === teamId;
   const opp    = isHome ? game.awayTeamName : game.homeTeamName;
   const d      = new Date(game.date+"T12:00:00");
@@ -3100,6 +3121,7 @@ function GameCard({ game, teamId, past }) {
         </div>
         <div style={{ fontSize:13, color:C.muted, marginTop:3 }}>
           {fmtTime(game.time)} &nbsp;·&nbsp; {game.fieldName}
+          {closed && <span style={{ marginLeft:8 }}><ClosedBadge /></span>}
         </div>
       </div>
       <div style={{ textAlign:"right", flexShrink:0 }}>
@@ -3431,7 +3453,7 @@ function PracticesCoach({ user, team, practices, allPractices, fields, blocked, 
           <SectionLabel style={{ marginBottom:10 }}>CONFIRMED PRACTICES</SectionLabel>
           <div style={{ display:"flex", flexDirection:"column", gap:10, marginTop:10 }}>
             {upcoming.map(p => (
-              <PracticeCard key={p.id} practice={p} onDelete={() => delPractice(p)} />
+              <PracticeCard key={p.id} practice={p} onDelete={() => delPractice(p)} blocked={blocked} />
             ))}
           </div>
         </div>
@@ -3485,7 +3507,8 @@ function PracticesCoach({ user, team, practices, allPractices, fields, blocked, 
   );
 }
 
-function PracticeCard({ practice: p, onEdit, onDelete, past }) {
+function PracticeCard({ practice: p, onEdit, onDelete, past, blocked = [] }) {
+  const closed = isFieldClosed(p, blocked);
   const d = new Date(p.date+"T12:00:00");
   return (
     <div style={{ background:C.white, borderRadius:12, padding:"16px 20px",
@@ -3502,7 +3525,8 @@ function PracticeCard({ practice: p, onEdit, onDelete, past }) {
       <div style={{ flex:1 }}>
         <div style={{ fontWeight:700, fontSize:15, color:C.text }}>Practice Session</div>
         <div style={{ fontSize:13, color:C.muted, marginTop:3 }}>
-          {fmtTime(p.time)} · 1 hr · {p.fieldName}
+          {fmtTime(p.time)}{p.endTime ? `–${fmtTime(p.endTime)}` : " · 1 hr"} · {p.fieldName}
+          {closed && <span style={{ marginLeft:8 }}><ClosedBadge /></span>}
         </div>
         {p.notes && (
           <div style={{ fontSize:12, color:C.sub, marginTop:4, fontStyle:"italic" }}>"{p.notes}"</div>
@@ -5198,7 +5222,7 @@ function StaffDashboard(props) {
 
       <div className="csc-main" style={{ flex:1, overflow:"auto", padding:28 }}>
         {tab==="teams"     && <TeamsManager    {...staffProps} />}
-        {tab==="fields"    && <FieldsManager   {...staffProps} games={props.games} practices={props.practices} />}
+        {tab==="fields"    && <FieldsManager   {...staffProps} games={props.games} practices={props.practices} teams={props.teams} />}
         {tab==="schedule"  && <ScheduleViewer  {...staffProps} allGames={props.games} allPractices={props.practices} />}
         {tab==="generator" && <ScheduleGenerator {...staffProps} allGames={props.games} allPractices={props.practices} onDone={() => setTab("schedule")} />}
         {tab==="practices" && <PracticesAdmin  {...staffProps} />}
