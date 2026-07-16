@@ -140,7 +140,7 @@ function findFieldConflicts({ fieldId, date, time, endTime, excludeGameId }, gam
 
 /* When field blocks are created, find affected bookings, recipients, and
    build the "field unavailable" notice for the confirm-first modal. */
-function blockNotify(entries, games, practices, teams, users, fields) {
+function blockNotify(entries, games, practices, teams, users, fields, locationName) {
   const s0 = en => en.startTime ? timeToMin(en.startTime) : 0;
   const e0 = en => en.endTime ? timeToMin(en.endTime) : 1440;
   const affG = [], affP = [];
@@ -172,9 +172,10 @@ function blockNotify(entries, games, practices, teams, users, fields) {
     ...affG.map(g => li(`${g.date} ${g.time || ""}`, `${g.homeTeamName || "?"} vs ${g.awayTeamName || "?"}`)),
     ...affP.map(p => li(`${p.date} ${p.time || ""}`, `${p.teamName || "Team"} practice`)),
   ].join("");
-  const subject = `Field unavailable: ${f?.name || "Field"} (${dates.join(", ")})`;
+  const siteName = locationName ? `${locationName} — all fields` : (f?.name || "Field");
+  const subject = `Field unavailable: ${siteName} (${dates.join(", ")})`;
   const html = cscEmailBrand("Field unavailable", `
-    <div style="font-size:19px;font-weight:bold;color:#231F20;margin-bottom:6px">${f?.name || "Field"}</div>
+    <div style="font-size:19px;font-weight:bold;color:#231F20;margin-bottom:6px">${siteName}</div>
     <p style="margin:0 0 14px;color:#231F20;font-size:14px">${dates.join(", ")} &middot; ${windowTxt}${reason ? ` &mdash; ${reason}` : ""}</p>
     <p style="margin:0 0 8px;color:#938C90;font-size:12px;font-weight:bold;letter-spacing:1px">YOUR AFFECTED EVENTS — THESE CANNOT HAPPEN AS SCHEDULED</p>
     <table cellpadding="0" cellspacing="0" style="width:100%">${list}</table>
@@ -184,7 +185,7 @@ function blockNotify(entries, games, practices, teams, users, fields) {
       to request a new practice time, or our scheduler will follow up with rescheduled times.</p>`);
   return { recipients: out,
     custom: { title: "Field blocked — notify affected",
-      headline: `${f?.name || "Field"} unavailable`,
+      headline: `${siteName} unavailable`,
       subline: `${dates.join(", ")} · ${windowTxt}${reason ? ` · ${reason}` : ""} · affects ${affG.length + affP.length} event${affG.length + affP.length > 1 ? "s" : ""}`,
       email: { subject, html } } };
 }
@@ -1475,6 +1476,7 @@ function FieldsManager({ fields, blocked, games, practices = [], teams = [], use
   const [blockAlert, setBlockAlert] = useState(null);
   const [modal,     setModal]    = useState(null);
   const [blockFor,  setBlockFor] = useState(null);
+  const [blockLoc,  setBlockLoc] = useState(null);   // location-wide block
   const [blockV,    setBlockV]   = useState({ date:"", type:"full", startTime:"", endTime:"", reason:"" });
   const [viewDate,  setViewDate] = useState(new Date().toISOString().split("T")[0]);
   const [expanded,  setExpanded] = useState(null);  // field id whose tile is expanded
@@ -1511,6 +1513,28 @@ function FieldsManager({ fields, blocked, games, practices = [], teams = [], use
   };
   const unblock = async (id) => await upBlocked(blocked.filter(b => b.id !== id));
   const setB = k => e => setBlockV(p => ({...p, [k]:e.target.value}));
+
+  const handleBlockLoc = async () => {
+    if (!blockV.date) return;
+    if (blockV.type === "window" && (!blockV.startTime || !blockV.endTime)) return;
+    const locFields = fields.filter(f => (f.location || "Other") === blockLoc);
+    const entries = locFields.map(f => ({ id: uid(), fieldId: f.id, ...blockV }));
+    await upBlocked([...blocked, ...entries]);
+    const bn = blockNotify(entries, games, practices, teams, users, fields, blockLoc);
+    if (bn) setBlockAlert(bn);
+    setBlockLoc(null);
+    setBlockV({ date:"", type:"full", startTime:"", endTime:"", reason:"" });
+  };
+
+  // group fields by location, headers injected as full-width grid items
+  const grouped = (() => {
+    const by = {};
+    fields.forEach(f => { const k = f.location || "Other"; (by[k] = by[k] || []).push(f); });
+    return Object.keys(by).sort().flatMap(loc => [
+      { _header: true, loc, count: by[loc].length },
+      ...by[loc].slice().sort((a, b) => a.name.localeCompare(b.name)),
+    ]);
+  })();
 
   const handleImport = async (e) => {
     const file = e.target.files?.[0];
@@ -1605,7 +1629,21 @@ function FieldsManager({ fields, blocked, games, practices = [], teams = [], use
       </div>
 
       <div style={{ display:"grid", gridTemplateColumns:"repeat(auto-fill,minmax(220px,1fr))", gap:10 }}>
-        {fields.map(field => {
+        {grouped.map(item => {
+          if (item._header) return (
+            <div key={"loc-" + item.loc} style={{ gridColumn:"1 / -1", display:"flex", alignItems:"center",
+              gap:10, marginTop:8, borderBottom:`1.5px solid ${C.border}`, paddingBottom:8 }}>
+              <span style={{ fontFamily:"var(--font-display)", fontWeight:700, fontSize:17, color:"var(--ink)" }}>
+                {item.loc}</span>
+              <span className="csc-tag" style={{ fontSize:10.5 }}>{item.count} field{item.count!==1?"s":""}</span>
+              <button onClick={() => setBlockLoc(item.loc)}
+                style={{ marginLeft:"auto", border:`1.5px solid ${C.border}`, background:C.white, color:C.red,
+                  borderRadius:8, padding:"5px 12px", fontSize:12, fontWeight:700, cursor:"pointer" }}>
+                Block location
+              </button>
+            </div>
+          );
+          const field = item;
           const cap       = field.practiceCapacity ?? 2;
           const slot      = getSlotStatus(field);
           const isOpen    = expanded === field.id;
@@ -1749,6 +1787,38 @@ function FieldsManager({ fields, blocked, games, practices = [], teams = [], use
           <FieldForm initial={modal} onSave={handleSave} onClose={() => setModal(null)} activeLeague={activeLeague} />
         </Modal>
       )}
+      {blockLoc && (
+        <Modal title={`Block all fields — ${blockLoc}`} onClose={() => setBlockLoc(null)}>
+          <div style={{ display:"flex", flexDirection:"column", gap:14 }}>
+            <div style={{ fontSize:13, color:C.sub, lineHeight:1.6 }}>
+              Blocks <strong>{fields.filter(f => (f.location||"Other")===blockLoc).length} fields</strong>:{" "}
+              {fields.filter(f => (f.location||"Other")===blockLoc).map(f => f.name).join(" · ")}
+            </div>
+            <FInput label="Date" type="date" value={blockV.date} onChange={setB("date")} />
+            <div>
+              <Label>TYPE</Label>
+              <div style={{ display:"flex", gap:8, marginTop:8 }}>
+                <Chip active={blockV.type==="full"} onClick={() => setBlockV(p => ({...p, type:"full"}))}>All day</Chip>
+                <Chip active={blockV.type==="window"} onClick={() => setBlockV(p => ({...p, type:"window"}))}>Time window</Chip>
+              </div>
+            </div>
+            {blockV.type === "window" && (
+              <div style={{ display:"flex", gap:10 }}>
+                <FInput label="Start" type="text" value={blockV.startTime} onChange={setB("startTime")} placeholder="e.g. 5:00 PM" />
+                <FInput label="End"   type="text" value={blockV.endTime}   onChange={setB("endTime")}   placeholder="e.g. 8:00 PM" />
+              </div>
+            )}
+            <FInput label="Reason" value={blockV.reason} onChange={setB("reason")} placeholder="e.g. Rain — grounds closed" />
+            <div style={{ display:"flex", gap:10 }}>
+              <Btn full onClick={handleBlockLoc}
+                disabled={!blockV.date || (blockV.type==="window" && (!blockV.startTime || !blockV.endTime))}>
+                Block location</Btn>
+              <Btn outline onClick={() => setBlockLoc(null)}>Cancel</Btn>
+            </div>
+          </div>
+        </Modal>
+      )}
+
       {blockFor && (
         <Modal title="Block Field Time" onClose={() => setBlockFor(null)}>
           <div style={{ display:"flex", flexDirection:"column", gap:14 }}>
