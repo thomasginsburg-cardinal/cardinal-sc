@@ -1930,13 +1930,17 @@ function ScheduleViewer({ games, practices = [], blocked = [], fields = [], team
   const [gameModal,    setGameModal]    = useState(null);  // manual add-game form
   const [notify,       setNotify]       = useState(null);  // pending change-alert
   const [practiceModal, setPracticeModal] = useState(null);
+  const [viewAll, setViewAll] = useState(false);   // whole-club field schedule (read-only)
+  const dispGames     = viewAll ? scanGames     : games;
+  const dispPractices = viewAll ? scanPractices : practices;
+  const lgName = (id) => leagues.find(l => l.id === id)?.name || "";
 
   // ── Normalise all sources into one array ─────────────────
   const importedBlocked = blocked.filter(b => b.eventType === "game" || b.eventType === "practice");
 
   const allEvents = [
-    ...games.map(g => ({ ...g, _type:"game", _source:"app" })),
-    ...practices.map(p => ({ ...p, _type:"practice", _source:"app", status:"confirmed" })),
+    ...dispGames.map(g => ({ ...g, _type:"game", _source:"app" })),
+    ...dispPractices.map(p => ({ ...p, _type:"practice", _source:"app", status:"confirmed" })),
     ...importedBlocked.map(b => ({
       id: b.id, _type: b.eventType, _source:"imported",
       date: b.date, time: b.startTime, endTime: b.endTime,
@@ -1954,14 +1958,14 @@ function ScheduleViewer({ games, practices = [], blocked = [], fields = [], team
   // Other leagues' bookings on this date — fields are shared, so the calendar
   // shows their field usage (read-only) instead of hiding it.
   const otherLeagueOnDate = (d) => {
-    const lgName = (id) => leagues.find(l => l.id === id)?.name || "Other league";
+    if (viewAll) return [];
     return [
       ...(allGames || []).filter(x => x.date === d && x.leagueId && x.leagueId !== activeLeagueId)
         .map(x => ({ time:x.time, endTime:x.endTime, label:`${x.homeTeamName || "?"} vs ${x.awayTeamName || "?"}`,
-                     field:x.fieldName, lg:lgName(x.leagueId) })),
+                     field:x.fieldName, lg:lgName(x.leagueId) || "Other league" })),
       ...(allPractices || []).filter(x => x.date === d && x.leagueId && x.leagueId !== activeLeagueId)
         .map(x => ({ time:x.time, endTime:x.endTime, label:`${x.teamName || "Team"} practice`,
-                     field:x.fieldName, lg:lgName(x.leagueId) })),
+                     field:x.fieldName, lg:lgName(x.leagueId) || "Other league" })),
     ].sort((a, b) => (a.time || "").localeCompare(b.time || ""));
   };
 
@@ -2180,9 +2184,10 @@ function ScheduleViewer({ games, practices = [], blocked = [], fields = [], team
                           {x.time?fmtTime(x.time):"—"}{x.endTime?`–${fmtTime(x.endTime)}`:""} · {x.fieldName||"—"}
                         </div>
                       </div>
-                      <button onClick={() => removeEvent(x)}
+                      {viewAll && x.leagueId && <span className="csc-tag" style={{ fontSize:10, marginLeft:8, flexShrink:0 }}>{lgName(x.leagueId)}</span>}
+                      {!viewAll && <button onClick={() => removeEvent(x)}
                         style={{ background:"none", border:"none", cursor:"pointer",
-                          color:C.muted, fontSize:14, marginLeft:8, flexShrink:0 }}>✕</button>
+                          color:C.muted, fontSize:14, marginLeft:8, flexShrink:0 }}>✕</button>}
                     </div>
                   );
                 })
@@ -2356,13 +2361,27 @@ function ScheduleViewer({ games, practices = [], blocked = [], fields = [], team
     <div>
       <PageHeader
         title="Schedule"
-        subtitle={`${games.length} game${games.length!==1?"s":""} · ${practices.length} practice${practices.length!==1?"s":""} · ${importedBlocked.length} imported`}
+        subtitle={`${dispGames.length} game${dispGames.length!==1?"s":""} · ${dispPractices.length} practice${dispPractices.length!==1?"s":""} · ${importedBlocked.length} imported${viewAll ? " · all leagues (read-only — switch to a league to edit)" : ""}`}
         action={
           <div style={{ display:"flex", gap:8 }}>
+            {(allGames || allPractices) && (
+              <div style={{ display:"flex", background:C.bg, borderRadius:9, padding:3, border:`1px solid ${C.border}` }}>
+                {[[false, activeLeague?.name || "This league"],[true, "All leagues"]].map(([v,l]) => (
+                  <button key={l} onClick={() => setViewAll(v)} style={{
+                    padding:"6px 14px", borderRadius:7, border:"none", cursor:"pointer",
+                    fontSize:13, fontWeight:600, fontFamily:"var(--font-body)",
+                    background: viewAll===v ? C.white : "transparent",
+                    color: viewAll===v ? C.red : C.sub,
+                    boxShadow: viewAll===v ? "var(--sticker-sm)" : "none" }}>{l}</button>
+                ))}
+              </div>
+            )}
+            {!viewAll && (
             <div style={{ display:"flex", gap:8 }}>
               <Btn onClick={() => setGameModal({})}>＋ Add Game</Btn>
               <Btn outline onClick={() => setPracticeModal({})}>＋ Add Practice</Btn>
             </div>
+            )}
             <Btn onClick={exportCSV} outline>Export CSV</Btn>
             <div style={{ display:"flex", background:C.bg, borderRadius:9, padding:3, border:`1px solid ${C.border}` }}>
               {[["calendar","Calendar"],["list","List"]].map(([v,l]) => (
@@ -2453,10 +2472,12 @@ function ScheduleViewer({ games, practices = [], blocked = [], fields = [], team
                                   </td>
                                   <td style={{ padding:"10px 14px", fontSize:13, color:C.muted }}>{x.fieldName||"—"}</td>
                                   <td style={{ padding:"10px 14px", width:40, textAlign:"right" }}>
-                                    <span className="sched-del">
-                                      <IconBtn onClick={() => removeEvent(x)}
-                                        title="Remove" icon="ti-trash" danger />
-                                    </span>
+                                    {viewAll
+                                      ? (x.leagueId ? <span className="csc-tag" style={{ fontSize:10 }}>{lgName(x.leagueId)}</span> : null)
+                                      : <span className="sched-del">
+                                          <IconBtn onClick={() => removeEvent(x)}
+                                            title="Remove" icon="ti-trash" danger />
+                                        </span>}
                                   </td>
                                 </tr>
                               );
