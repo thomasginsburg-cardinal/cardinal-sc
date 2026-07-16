@@ -1912,7 +1912,7 @@ function NotifyModal({ kind, game = {}, changes = [], recipients = [], custom, o
   );
 }
 
-function ScheduleViewer({ games, practices = [], blocked = [], fields = [], teams = [], users = [],
+function ScheduleViewer({ games, practices = [], blocked = [], fields = [], teams = [], users = [], leagues = [],
                           allGames = null, allPractices = null,
                           upGames, upPractices, upBlocked, activeLeagueId, activeLeague }) {
   // conflict machinery must see EVERY league's bookings — fields are shared
@@ -1950,6 +1950,20 @@ function ScheduleViewer({ games, practices = [], blocked = [], fields = [], team
   ];
 
   const eventsOnDate = (d) => allEvents.filter(x => x.date === d);
+
+  // Other leagues' bookings on this date — fields are shared, so the calendar
+  // shows their field usage (read-only) instead of hiding it.
+  const otherLeagueOnDate = (d) => {
+    const lgName = (id) => leagues.find(l => l.id === id)?.name || "Other league";
+    return [
+      ...(allGames || []).filter(x => x.date === d && x.leagueId && x.leagueId !== activeLeagueId)
+        .map(x => ({ time:x.time, endTime:x.endTime, label:`${x.homeTeamName || "?"} vs ${x.awayTeamName || "?"}`,
+                     field:x.fieldName, lg:lgName(x.leagueId) })),
+      ...(allPractices || []).filter(x => x.date === d && x.leagueId && x.leagueId !== activeLeagueId)
+        .map(x => ({ time:x.time, endTime:x.endTime, label:`${x.teamName || "Team"} practice`,
+                     field:x.fieldName, lg:lgName(x.leagueId) })),
+    ].sort((a, b) => (a.time || "").localeCompare(b.time || ""));
+  };
 
   // ── Calendar helpers ──────────────────────────────────────
   const prevMonth = () => { if (calMonth===0){setCalMonth(11);setCalYear(y=>y-1);}else setCalMonth(m=>m-1); };
@@ -2110,6 +2124,7 @@ function ScheduleViewer({ games, practices = [], blocked = [], fields = [], team
   // ── Day detail panel ─────────────────────────────────────
   const DayDetail = ({ date }) => {
     const evts = eventsOnDate(date).sort((a,b)=>(a.time||"").localeCompare(b.time||""));
+    const others = otherLeagueOnDate(date);
     const d    = new Date(date+"T12:00:00");
     const isToday = date === today;
     return (
@@ -2172,6 +2187,24 @@ function ScheduleViewer({ games, practices = [], blocked = [], fields = [], team
                   );
                 })
             }
+
+            {others.length > 0 && (
+              <div style={{ marginTop:18 }}>
+                <div style={{ fontSize:11, fontWeight:700, color:C.muted, letterSpacing:0.8, marginBottom:10 }}>
+                  OTHER LEAGUES ON THESE FIELDS
+                </div>
+                {others.map((o, i) => (
+                  <div key={i} style={{ display:"flex", alignItems:"center", gap:8, padding:"7px 0",
+                    borderBottom: i < others.length-1 ? `1px solid ${C.border}` : "none" }}>
+                    <span style={{ fontFamily:"var(--font-mono)", fontSize:12, color:C.muted, width:120, flexShrink:0 }}>
+                      {o.time ? fmtTime(o.time) : "—"}{o.endTime ? `–${fmtTime(o.endTime)}` : ""}</span>
+                    <span style={{ fontSize:13, color:C.sub }}>{o.label}</span>
+                    <span className="csc-tag" style={{ fontSize:10, marginLeft:"auto" }}>{o.lg}</span>
+                    <span style={{ fontSize:11.5, color:C.muted }}>{o.field || ""}</span>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
 
           {/* Field availability */}
@@ -2288,6 +2321,11 @@ function ScheduleViewer({ games, practices = [], blocked = [], fields = [], team
                     {pCnt} practice{pCnt!==1?"s":""}
                   </div>
                 )}
+                {(() => { const o = otherLeagueOnDate(iso).length; return o > 0 ? (
+                  <div style={{ fontSize:10.5, color:C.muted, fontWeight:600 }}>
+                    {o} other league{o!==1?"s":""}
+                  </div>
+                ) : null; })()}
               </div>
             );
           })}
