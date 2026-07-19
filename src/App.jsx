@@ -247,7 +247,9 @@ function buildUserInviteEmail(u, pin) {
 /* Is this event's field blocked (a real closure, not an imported entry) at its time? */
 function isFieldClosed(x, blocked = []) {
   const s = timeToMin(x.time);
-  const e = x.endTime ? timeToMin(x.endTime) : (s >= 0 ? s + 60 : -1);
+  // games default to the same 90-minute hold findFieldConflicts assumes
+  const dur = (x._type === "game" || x.homeTeamId || x.homeTeamName) ? 90 : 60;
+  const e = x.endTime ? timeToMin(x.endTime) : (s >= 0 ? s + dur : -1);
   return blocked.some(b => {
     if (b.eventType || b.fieldId !== x.fieldId || b.date !== x.date) return false;
     const bs = b.startTime ? timeToMin(b.startTime) : 0, be = b.endTime ? timeToMin(b.endTime) : 1440;
@@ -392,7 +394,8 @@ const mapGame = {
     home_team_id:g.homeTeamId,   home_team_name:g.homeTeamName,
     away_team_id:g.awayTeamId,   away_team_name:g.awayTeamName,
     field_id:g.fieldId,          field_name:g.fieldName,
-    date:g.date, time:g.time,    age_group:g.ageGroup,
+    date:g.date, time:g.time,    end_time:g.endTime??null,
+    age_group:g.ageGroup,
     status:g.status,             league_id:g.leagueId,
   }),
   fromRow: r => ({
@@ -400,7 +403,8 @@ const mapGame = {
     homeTeamId:r.home_team_id,   homeTeamName:r.home_team_name,
     awayTeamId:r.away_team_id,   awayTeamName:r.away_team_name,
     fieldId:r.field_id,          fieldName:r.field_name,
-    date:r.date, time:r.time,    ageGroup:r.age_group,
+    date:r.date, time:r.time,    endTime:r.end_time??"",
+    ageGroup:r.age_group,
     status:r.status,             leagueId:r.league_id,
   }),
 };
@@ -695,9 +699,9 @@ function fmtRange(start, end) {
   if (s && e) return `${s}–${e}`;
   return s || e || "";
 }
-function practiceOverlapsBlock(practiceTime, block) {
+function practiceOverlapsBlock(practiceTime, block, durMin = 60) {
   if (block.type === "full" || !block.startTime) return true;
-  const ps = timeToMin(practiceTime), pe = ps + 60;
+  const ps = timeToMin(practiceTime), pe = ps + durMin;
   const bs = timeToMin(block.startTime), be = timeToMin(block.endTime);
   return ps < be && pe > bs;
 }
@@ -869,14 +873,14 @@ export default function App() {
       try {
         const [
           { data: lData, error: lErr },
-          { data: uData },
-          { data: tData },
-          { data: fData },
-          { data: gData },
-          { data: bData },
-          { data: pData },
-          { data: rData },
-          { data: liData },
+          { data: uData, error: uErr },
+          { data: tData, error: tErr },
+          { data: fData, error: fErr },
+          { data: gData, error: gErr },
+          { data: bData, error: bErr },
+          { data: pData, error: pErr },
+          { data: rData, error: rErr },
+          { data: liData, error: liErr },
         ] = await Promise.all([
           sb.from("leagues").select("*"),
           sb.from("users").select("id,name,role,email,invited_at"),
@@ -890,6 +894,15 @@ export default function App() {
         ]);
 
         if (lErr) { setDbError(`Supabase error: ${lErr.message}`); setReady(true); return; }
+        // Any table failing to load must stop us here: continuing would render
+        // an empty app (and could even trigger a bogus first-run re-seed).
+        const loadErrs = [["users",uErr],["teams",tErr],["fields",fErr],["games",gErr],
+          ["blocked",bErr],["practices",pErr],["field_requests",rErr],["field_lining",liErr]]
+          .filter(([,e]) => e);
+        if (loadErrs.length) {
+          setDbError(`Supabase error loading ${loadErrs.map(([t]) => t).join(", ")}: ${loadErrs[0][1].message}`);
+          setReady(true); return;
+        }
 
         let l = (lData  ?? []).map(mapLeague.fromRow);
         let u = (uData  ?? []).map(mapUser.fromRow);
@@ -1188,9 +1201,10 @@ function TeamsManager({ teams, upTeams, activeLeagueId, activeLeague }) {
     const { pin, ...team } = fromForm;
     const isNewTeam = !team.id;
     const id = team.id || uid();
-    await upTeams(team.id
+    const nextTeams = team.id
       ? teams.map(t => t.id===id ? { ...t, ...team } : t)
-      : [...teams, { ...team, id, leagueId:activeLeagueId }]);
+      : [...teams, { ...team, id, leagueId:activeLeagueId }];
+    await upTeams(nextTeams);
     if (pin) await adminPins("set", { table:"teams", id, pin });
     setModal(null);
     // new team with an email → offer the welcome email as part of the flow
@@ -1200,7 +1214,7 @@ function TeamsManager({ teams, upTeams, activeLeagueId, activeLeague }) {
         detail: `${fromForm.name} — email ${fromForm.coachName || "the coach"} their app link and PIN now?`,
         message: "You can also do this later with the team card's Invite button.",
         confirmLabel: "Send welcome email",
-        onConfirm: () => inviteOne({ ...fromForm, id }),
+        onConfirm: () => inviteOne({ ...fromForm, id }, nextTeams),
       });
     }
   };
@@ -1211,7 +1225,7 @@ function TeamsManager({ teams, upTeams, activeLeagueId, activeLeague }) {
     const r = await adminPins("list", { table:"teams" });
     return r ? Object.fromEntries(r.pins.map(x => [x.id, x.pin])) : null;
   };
-  const inviteOne = async (team) => {
+  const inviteOne = async (team, list = teams) => {
     if (!team.coachEmail) { reportSaveError(`${team.name} has no coach email on file.`); return; }
     setInviting("one:" + team.id);
     const pins = await fetchPins();
@@ -1221,7 +1235,7 @@ function TeamsManager({ teams, upTeams, activeLeagueId, activeLeague }) {
     const ok = await sendEmail({ to: team.coachEmail, subject, html });
     if (ok) {
       const stamp = new Date().toISOString();
-      await upTeams(teams.map(tm => tm.id === team.id ? { ...tm, invitedAt: stamp } : tm));
+      await upTeams(list.map(tm => tm.id === team.id ? { ...tm, invitedAt: stamp } : tm));
     }
     setInviting(null);
   };
@@ -1498,7 +1512,10 @@ function FieldsManager({ fields, blocked, games, practices = [], teams = [], use
         ? `This field has ${fieldBlocks} schedule ${fieldBlocks===1?"entry":"entries"} that will also be removed. This can't be undone.`
         : "This can't be undone.",
       confirmLabel: "Yes, delete field",
-      onConfirm: () => upFields(fields.filter(f => f.id!==field.id)),
+      onConfirm: async () => {
+        await upFields(fields.filter(f => f.id!==field.id));
+        if (fieldBlocks) await upBlocked(blocked.filter(b => b.fieldId !== field.id));
+      },
     });
   };
   const handleBlock = async () => {
@@ -2091,7 +2108,7 @@ function ScheduleViewer({ games, practices = [], blocked = [], fields = [], team
   // ── Field availability for a given date ──────────────────
   const fieldStatusForDate = (fieldId, date) => {
     const cap = fields.find(f=>f.id===fieldId)?.practiceCapacity ?? 2;
-    const s = computeFieldStatus({ fieldId, date, cap, blocked, games, practices });
+    const s = computeFieldStatus({ fieldId, date, cap, blocked, games: scanGames, practices: scanPractices });
     return { label: s.label, color: s.color };
   };
 
@@ -2684,7 +2701,7 @@ function GameForm({ initial, teams, fields, activeLeague, games = [], practices 
   const [overrideBlock, setOverrideBlock] = useState(false);
   const blockHit = !!(v.date && v.fieldId) && blocked.some(b => {
     if (b.date !== v.date || b.fieldId !== v.fieldId) return false;
-    const s = timeToMin(v.time), e = v.endTime ? timeToMin(v.endTime) : (s >= 0 ? s + 60 : -1);
+    const s = timeToMin(v.time), e = v.endTime ? timeToMin(v.endTime) : (s >= 0 ? s + 90 : -1);
     const bs = b.startTime ? timeToMin(b.startTime) : 0, be = b.endTime ? timeToMin(b.endTime) : 1440;
     return s >= 0 && s < be && bs < e;
   });
@@ -2733,11 +2750,11 @@ function GameForm({ initial, teams, fields, activeLeague, games = [], practices 
       {(() => {   /* live double-booking check for the chosen field + date */
         if (!v.date || !v.fieldId) return null;
         const s = timeToMin(v.time);
-        const e = v.endTime ? timeToMin(v.endTime) : (s >= 0 ? s + 60 : -1);
+        const e = v.endTime ? timeToMin(v.endTime) : (s >= 0 ? s + 90 : -1);
         const overlaps = (bs, be) => s >= 0 && bs >= 0 && s < be && bs < e;
         const items = [
           ...games.filter(g => g.id !== v.id && g.date === v.date && g.fieldId === v.fieldId)
-            .map(g => { const bs = timeToMin(g.time), be = g.endTime ? timeToMin(g.endTime) : (bs >= 0 ? bs + 60 : -1);
+            .map(g => { const bs = timeToMin(g.time), be = g.endTime ? timeToMin(g.endTime) : (bs >= 0 ? bs + 90 : -1);
               return { label:`${g.homeTeamName || "?"} vs ${g.awayTeamName || "?"}`,
                        when:`${g.time || "?"}${g.endTime ? `–${g.endTime}` : ""}`, hit: overlaps(bs, be) }; }),
           ...practices.filter(p => p.date === v.date && p.fieldId === v.fieldId)
@@ -2854,7 +2871,7 @@ function ScheduleGenerator({ teams, fields, games, practices = [], blocked = [],
   const format     = fmtMap[ageGroup] || ageGroup;
 
   const generate = () => {
-    setErr(""); setSaved(false);
+    setErr(""); setSaved(false); setConflictAck(false);
     if (!startDate || !endDate)   { setErr("Select a start and end date."); return; }
     if (new Date(endDate) < new Date(startDate)) { setErr("End date must be after start date."); return; }
     if (groupTeams.length < 2)    { setErr(`Need at least 2 ${ageGroup} teams to generate a schedule.`); return; }
@@ -2901,7 +2918,9 @@ function ScheduleGenerator({ teams, fields, games, practices = [], blocked = [],
           fieldId:      compatFields[gi % compatFields.length].id,
           fieldName:    compatFields[gi % compatFields.length].name,
           date:         dates[dIdx],
-          time:         slots[gi % slots.length],
+          // slot advances once per full pass over the fields, so two games in
+          // the same round can never share both a field and a time slot
+          time:         slots[Math.floor(gi / compatFields.length) % slots.length],
           ageGroup,     status:"scheduled",
           leagueId:     activeLeagueId,
         });
@@ -2914,7 +2933,12 @@ function ScheduleGenerator({ teams, fields, games, practices = [], blocked = [],
   const confirm = async () => {
     if (!conflictAck) {
       const clashes = [];
+      const seenSlot = new Set();
       preview.forEach(g => {
+        const key = `${g.date}|${g.fieldId}|${g.time}`;
+        if (seenSlot.has(key))
+          clashes.push(`${g.date} ${g.time} on ${fields.find(f=>f.id===g.fieldId)?.name || "field"} — two generated games share this slot`);
+        seenSlot.add(key);
         const c = findFieldConflicts(g, allGames || games, allPractices || practices, blocked);
         if (c.length) clashes.push(`${g.date} ${g.time} on ${fields.find(f=>f.id===g.fieldId)?.name || "field"} — ${c[0]}`);
       });
@@ -3063,7 +3087,7 @@ function ScheduleGenerator({ teams, fields, games, practices = [], blocked = [],
                   </div>
                 </div>
                 <div style={{ display:"flex", gap:8 }}>
-                  <Btn onClick={() => setPreview(null)} outline>← Revise</Btn>
+                  <Btn onClick={() => { setPreview(null); setConflictAck(false); }} outline>← Revise</Btn>
                   <Btn onClick={confirm}>Confirm & Save</Btn>
                 </div>
               </div>
@@ -3655,7 +3679,7 @@ function PracticeCard({ practice: p, onEdit, onDelete, past, blocked = [] }) {
       </div>
       {!past && (
         <div style={{ display:"flex", gap:6, flexShrink:0 }}>
-          <IconBtn onClick={onEdit} title="Edit" icon="ti-pencil" />
+          {onEdit && <IconBtn onClick={onEdit} title="Edit" icon="ti-pencil" />}
           <IconBtn onClick={onDelete} title="Delete" icon="ti-trash" danger />
         </div>
       )}
@@ -3706,7 +3730,7 @@ function PracticeForm({ initial, fields, blocked, games, allPractices, teamId, t
     const fullDay   = dayBlocks.some(b => b.type==="full" || !b.startTime);
     if (fullDay) return { blocked:true, windows:[] };
     const overlapping = v.time
-      ? dayBlocks.filter(b => b.type==="window" && practiceOverlapsBlock(v.time, b))
+      ? dayBlocks.filter(b => b.type==="window" && practiceOverlapsBlock(v.time, b, v.duration || 60))
       : [];
     return { blocked:false, windows:overlapping };
   };
@@ -3728,7 +3752,7 @@ function PracticeForm({ initial, fields, blocked, games, allPractices, teamId, t
     if (b.date !== v.date || b.fieldId !== v.fieldId) return false;
     const s = timeToMin(v.time);
     const bs = b.startTime ? timeToMin(b.startTime) : 0, be = b.endTime ? timeToMin(b.endTime) : 1440;
-    return s >= 0 && s < be && bs < s + 60;
+    return s >= 0 && s < be && bs < s + (v.duration || 60);
   });
   const valid = v.date && v.time && v.fieldId && (!teams || v.teamId)
     && (!blockHit || overrideBlock)
@@ -3877,7 +3901,7 @@ function PracticeForm({ initial, fields, blocked, games, allPractices, teamId, t
 /* ═══════════════════════════════════════════════════════════
    LEAGUES MANAGER
 ═══════════════════════════════════════════════════════════ */
-function LeaguesManager({ leagues, upLeagues, teams, games, practices }) {
+function LeaguesManager({ leagues, upLeagues, teams, games, practices, upGames, upPractices }) {
   const [modal,   setModal]   = useState(null);
   const [confirm, setConfirm] = useState(null);
 
@@ -3904,7 +3928,11 @@ function LeaguesManager({ leagues, upLeagues, teams, games, practices }) {
         ? `This also removes ${counts.join(" and ")} in this league. This can't be undone.`
         : "This can't be undone.",
       confirmLabel: "Yes, delete league",
-      onConfirm: () => upLeagues(leagues.filter(l => l.id!==lg.id)),
+      onConfirm: async () => {
+        await upLeagues(leagues.filter(l => l.id!==lg.id));
+        if (g) await upGames(games.filter(x => x.leagueId !== lg.id));
+        if (p) await upPractices(practices.filter(x => x.leagueId !== lg.id));
+      },
     });
   };
 
@@ -4046,7 +4074,8 @@ function FieldRequestForm({ fields, blocked, games, requests, teamId, onSave, on
     const dayBlocks = blocked.filter(b => b.fieldId===fieldId && b.date===v.date);
     if (dayBlocks.some(b => b.type==="full" || !b.startTime)) return "blocked";
     const overlapping = v.startTime
-      ? dayBlocks.filter(b => b.type==="window" && practiceOverlapsBlock(v.startTime, b))
+      ? dayBlocks.filter(b => b.type==="window" && practiceOverlapsBlock(v.startTime, b,
+          Math.max(60, timeToMin(v.endTime) - timeToMin(v.startTime))))
       : [];
     const gameOverlap = overlapping.filter(b => b.eventType==="game" || b.eventType==="unavailable" || !b.eventType);
     if (gameOverlap.length) return "window";
@@ -4805,7 +4834,8 @@ function CrossbarExport({ teams, fields, games, practices, upTeams, upFields }) 
       const dateFmt  = new Date(e.date+"T12:00:00").toLocaleDateString("en-US",
         { month:"2-digit", day:"2-digit", year:"numeric" });
       const start = fmtTime(e.time);
-      const end   = e.endTime ? fmtTime(e.endTime) : fmtTime(minToTime(timeToMin(e.time)+60));
+      const end   = e.endTime ? fmtTime(e.endTime)
+        : fmtTime(minToTime(timeToMin(e.time) + (e._kind==="game" ? 90 : 60)));
       if (e._kind==="game") {
         rows.push([facility, space, dateFmt, start, end,
           teamMap[e.homeTeamId]||"", e.awayTeamName||""]);
@@ -5309,7 +5339,7 @@ function StaffDashboard(props) {
               boxShadow: tab===n.id ? "0 2px 8px rgba(200,16,46,0.4)" : "none",
               transition:"all 0.15s",
             }}>
-              <i className={`ti ${n.icon}`} style={{ fontSize:16 }} aria-hidden="true" />
+              <Icon name={n.icon.replace("ti-","")} size={16} />
               {n.label}
               {n.id==="requests" && pendingReqs.length > 0 && (
                 <span style={{ marginLeft:"auto", background:C.gold, color:C.navy,
@@ -5391,7 +5421,7 @@ function SchedulerDashboard({ user, fields, blocked, games, practices, requests,
               marginBottom:3, textAlign:"left", transition:"all 0.15s",
               boxShadow:tab===n.id?"0 2px 8px rgba(200,16,46,0.4)":"none"
             }}>
-              <i className={`ti ${n.icon}`} style={{ fontSize:16 }} aria-hidden="true" />
+              <Icon name={n.icon.replace("ti-","")} size={16} />
               {n.label}
               {n.badge > 0 && (
                 <span style={{ marginLeft:"auto", background:C.gold, color:C.navy,
@@ -5444,10 +5474,9 @@ function SchedulerRequests({ requests, fields, games, practices, blocked = [], a
       altStartTime:  altStart||"",
       altEndTime:    altEnd||"",
     });
-    await upRequests(updated);
-
-    // If approved: re-check the slot NOW (it may have been booked since the
-    // coach submitted). Conflicts abort the approval so nothing double-books.
+    // If approving: re-check the slot FIRST (it may have been booked since the
+    // coach submitted). Conflicts abort before anything is written, so the
+    // request stays pending and nothing double-books.
     if (decision === "approved") {
       const clash = findFieldConflicts(
         { fieldId: req.fieldId, date: req.date, time: req.startTime, endTime: req.endTime },
@@ -5457,6 +5486,7 @@ function SchedulerRequests({ requests, fields, games, practices, blocked = [], a
         return;
       }
     }
+    await upRequests(updated);
     if (decision === "approved") {
       const practice = {
         id:        uid(),
@@ -5493,7 +5523,7 @@ function SchedulerRequests({ requests, fields, games, practices, blocked = [], a
           <p>Your original request for <strong>${req.fieldName}</strong> on ${req.date} at ${req.startTime} was not available.</p>
           <p><strong>Suggested alternative:</strong> ${altFieldName||req.fieldName} · ${altDate||req.date} · ${altStart}–${altEnd}</p>
           ${note ? `<p><strong>Note:</strong> ${note}</p>` : ""}
-          <p>Please log in to accept or submit a new request.</p>
+          <p>If the suggested time works, please submit a new request for it.</p>
         ` : `
           <p>Your request for <strong>${req.fieldName}</strong> on ${req.date} at ${req.startTime} was not approved.</p>
           ${note ? `<p><strong>Reason:</strong> ${note}</p>` : ""}
@@ -5685,7 +5715,7 @@ const ICONS = {
   "upload":         <><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></>,
 };
 function Icon({ name, size=16, color="currentColor" }) {
-  const paths = ICONS[name] || ICONS["check"];
+  const paths = ICONS[name] || ICONS["circle-check"];
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" fill="none"
       stroke={color} strokeWidth={size <= 16 ? 2.5 : 2}
