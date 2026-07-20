@@ -158,39 +158,56 @@ function blockNotify(entries, games, practices, teams, users, fields, locationNa
     });
   });
   if (!affG.length && !affP.length) return null;
-  const out = [], seen = new Set();
-  const push = r => { const k = (r.email || r.name).toLowerCase(); if (seen.has(k)) return; seen.add(k); out.push(r); };
-  affG.forEach(g => gameRecipients(g, teams, users).forEach(push));
-  affP.forEach(p => practiceRecipients(p, teams, users).forEach(push));
+
+  // One bundle per person: their OWN affected events only. Coaches collect just
+  // their team's; league staff/referees accumulate everything they're attached to.
+  const recMap = new Map();
+  const addRec = (r, ev, kind) => {
+    const key = (r.email || r.name).toLowerCase();
+    if (!recMap.has(key)) recMap.set(key, { ...r, evG: [], evP: [] });
+    (kind === "g" ? recMap.get(key).evG : recMap.get(key).evP).push(ev);
+  };
+  affG.forEach(g => gameRecipients(g, teams, users).forEach(r => addRec(r, g, "g")));
+  affP.forEach(p => practiceRecipients(p, teams, users).forEach(r => addRec(r, p, "p")));
+
   const f = fields.find(x => x.id === entries[0].fieldId);
+  const siteName = locationName ? `${locationName} — all fields` : (f?.name || "Field");
   const dates = [...new Set(entries.map(en => en.date))];
   const windowTxt = entries[0].startTime ? `${entries[0].startTime}–${entries[0].endTime || ""}` : "all day";
   const reason = entries[0].reason || entries[0].eventType || "";
-  const li = (when, what) => `<tr><td style="padding:5px 0;font-size:13px;color:#938C90;width:120px">${when}</td>
-    <td style="padding:5px 0;font-size:14px;color:#231F20;font-weight:600">${what}</td></tr>`;
-  const list = [
-    ...affG.map(g => li(`${g.date} ${g.time || ""}`, `${g.homeTeamName || "?"} vs ${g.awayTeamName || "?"}`)),
-    ...affP.map(p => li(`${p.date} ${p.time || ""}`, `${p.teamName || "Team"} practice`)),
-  ].join("");
-  const siteName = locationName ? `${locationName} — all fields` : (f?.name || "Field");
+  const fieldName = id => fields.find(x => x.id === id)?.name || "";
+  const li = (when, what, where) => `<tr>
+    <td style="padding:5px 12px 5px 0;font-size:13px;color:#938C90;white-space:nowrap">${when}</td>
+    <td style="padding:5px 0;font-size:14px;color:#231F20;font-weight:600">${what}${where ? ` <span style="color:#938C90;font-weight:400">&middot; ${where}</span>` : ""}</td></tr>`;
   const subject = `Field unavailable: ${siteName} (${dates.join(", ")})`;
-  const html = cscEmailBrand("Field unavailable", `
+  const htmlFor = (R) => {
+    const rows = [
+      ...R.evG.map(g => li(`${g.date} ${normTime(g.time) || g.time || ""}`,
+        `${g.homeTeamName || "?"} vs ${g.awayTeamName || "?"}`, fieldName(g.fieldId))),
+      ...R.evP.map(p => li(`${p.date} ${normTime(p.time) || p.time || ""}`,
+        `${p.teamName || "Team"} practice`, fieldName(p.fieldId))),
+    ].join("");
+    return cscEmailBrand("Field unavailable", `
     <div style="font-size:19px;font-weight:bold;color:#231F20;margin-bottom:6px">${siteName}</div>
     <p style="margin:0 0 14px;color:#231F20;font-size:14px">${dates.join(", ")} &middot; ${windowTxt}${reason ? ` &mdash; ${reason}` : ""}</p>
     <p style="margin:0 0 8px;color:#938C90;font-size:12px;font-weight:bold;letter-spacing:1px">YOUR AFFECTED EVENTS — THESE CANNOT HAPPEN AS SCHEDULED</p>
-    <table cellpadding="0" cellspacing="0" style="width:100%">${list}</table>
+    <table cellpadding="0" cellspacing="0" style="width:100%">${rows}</table>
     <p style="margin-top:14px;color:#231F20;font-size:13.5;line-height:1.6">
       <strong>What to do:</strong> please plan on these being cancelled. Log in at
       <a href="https://schedule.cardinalsoccerclub.org" style="color:#D02350;font-weight:bold">schedule.cardinalsoccerclub.org</a>
       to request a new practice time, or our scheduler will follow up with rescheduled times.</p>`);
-  return { recipients: out,
-    custom: { title: "Field blocked — notify affected",
+  };
+  const recipients = [...recMap.values()].map(R => ({
+    name: R.name, email: R.email, role: R.role, missing: R.missing,
+    count: R.evG.length + R.evP.length,
+    subject, html: R.missing ? "" : htmlFor(R),
+  }));
+  const total = affG.length + affP.length;
+  return { recipients,
+    custom: { perRecipient: true, title: "Field blocked — notify affected",
       headline: `${siteName} unavailable`,
-      subline: `${dates.join(", ")} · ${windowTxt}${reason ? ` · ${reason}` : ""} · affects ${affG.length + affP.length} event${affG.length + affP.length > 1 ? "s" : ""}`,
-      email: { subject, html } } };
+      subline: `${dates.join(", ")} · ${windowTxt}${reason ? ` · ${reason}` : ""} · affects ${total} event${total > 1 ? "s" : ""}` } };
 }
-
-/* Coach welcome/invite email: app link + PIN + two-line how-to. */
 function buildInviteEmail(team, pin) {
   const APP_URL = "https://schedule.cardinalsoccerclub.org";
   const subject = `Your Cardinal Soccer Club scheduling login — ${team.name}`;
@@ -1966,7 +1983,9 @@ function NotifyModal({ kind, game = {}, changes = [], recipients = [], custom, o
   const [sending, setSending] = useState(false);
   const [sent, setSent]       = useState(false);
   const [fail, setFail]       = useState(false);
-  const { subject, html }     = custom?.email || buildAlertEmail(kind, game, changes);
+  const [prog, setProg]       = useState(null);
+  const [sentSet]             = useState(() => new Set());   // survives Retry
+  const { subject, html }     = custom?.email || (custom?.perRecipient ? { subject:"", html:"" } : buildAlertEmail(kind, game, changes));
   const vs    = custom?.headline || (game._practice ? `${game.teamName || "Team"} — Practice`
               : `${game.homeTeamName || "TBD"} vs ${game.awayTeamName || "TBD"}`);
   const sub   = custom?.subline || `${game.date || "TBD"}${game.time ? ` · ${game.time}` : ""} · ${game.fieldName || "TBD"}`;
@@ -1975,6 +1994,21 @@ function NotifyModal({ kind, game = {}, changes = [], recipients = [], custom, o
 
   const send = async () => {
     setSending(true); setFail(false);
+    if (custom?.perRecipient) {
+      let anyFail = false;
+      for (let i = 0; i < reachable.length; i++) {
+        const r = reachable[i];
+        if (sentSet.has(r.email)) continue;          // Retry skips already-sent
+        setProg(`${i + 1}/${reachable.length}`);
+        const good = await sendEmail({ to: r.email, subject: r.subject, html: r.html });
+        if (good) sentSet.add(r.email); else anyFail = true;
+        if (i < reachable.length - 1) await new Promise(res => setTimeout(res, 650));
+      }
+      setSending(false); setProg(null);
+      if (!anyFail) { setSent(true); setTimeout(onClose, 1000); }
+      else setFail(true);
+      return;
+    }
     const ok = await sendEmail({ to: reachable.map(r => r.email), subject, html });
     setSending(false);
     if (ok) { setSent(true); setTimeout(onClose, 1000); }
@@ -2009,6 +2043,8 @@ function NotifyModal({ kind, game = {}, changes = [], recipients = [], custom, o
               <div style={{ fontSize:11.5, color: r.missing ? C.red : C.muted, fontStyle: r.missing ? "italic" : "normal" }}>
                 {r.missing ? "no email on file — contact directly" : r.email}
               </div>
+              {r.count > 0 && <div style={{ fontSize:11, color:C.muted }}>
+                {r.count} affected event{r.count !== 1 ? "s" : ""}</div>}
             </div>
             <span className="csc-tag" style={{ fontSize:10.5 }}>{r.role}</span>
           </div>
@@ -2019,7 +2055,7 @@ function NotifyModal({ kind, game = {}, changes = [], recipients = [], custom, o
         The email didn't go through. You can retry, or skip and contact people directly.</div>}
       <div style={{ display:"flex", gap:10 }}>
         <Btn onClick={send} full disabled={sending || sent || reachable.length === 0}>
-          {sent ? "Sent ✓" : sending ? "Sending…" : fail ? "Retry send" : `Send notification`}
+          {sent ? "Sent ✓" : sending ? (prog ? `Sending ${prog}…` : "Sending…") : fail ? "Retry failed sends" : `Send notification`}
         </Btn>
         <Btn onClick={onClose} outline disabled={sending}>Skip</Btn>
       </div>
