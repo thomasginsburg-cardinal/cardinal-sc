@@ -663,12 +663,20 @@ function LoginScreen({ onLogin }) {
 
 
 /* ─── TIME HELPERS ────────────────────────────────────────── */
+/* Canonicalize a user-typed time to "h:mm AM/PM"; leaves unparseable input as-is. */
+function normTime(t) {
+  const m = timeToMin(t);
+  if (m < 0) return t || "";
+  const h24 = Math.floor(m / 60), mm = String(m % 60).padStart(2, "0");
+  const h12 = h24 % 12 === 0 ? 12 : h24 % 12;
+  return `${h12}:${mm} ${h24 < 12 ? "AM" : "PM"}`;
+}
 function timeToMin(t) {
   if (!t) return -1;
   // Take only the first time token if a range was passed (e.g. "6:00 PM - 7:00 PM")
   const first = String(t).split(/[-–—]/)[0].trim().toUpperCase();
   // Accept "H:MM", "HH:MM", "H", "HH" with optional AM/PM
-  const m = first.match(/^(\d{1,2})(?::(\d{2}))?\s*(AM|PM)?$/);
+  const m = first.match(/^(\d{1,2}):?(\d{2})?\s*(AM|PM)?$/);
   if (!m) return -1;
   let [, h, min, p] = m; h = parseInt(h); min = min ? parseInt(min) : 0;
   if (p === "PM" && h !== 12) h += 12;
@@ -1521,7 +1529,8 @@ function FieldsManager({ fields, blocked, games, practices = [], teams = [], use
   const handleBlock = async () => {
     if (!blockV.date) return;
     if (blockV.type==="window" && (!blockV.startTime || !blockV.endTime)) return;
-    const entry = { id:uid(), fieldId:blockFor, ...blockV };
+    const entry = { id:uid(), fieldId:blockFor, ...blockV,
+      startTime: normTime(blockV.startTime), endTime: normTime(blockV.endTime) };
     await upBlocked([...blocked, entry]);
     const bn = blockNotify([entry], games, practices, teams, users, fields);
     if (bn) setBlockAlert(bn);
@@ -1535,7 +1544,8 @@ function FieldsManager({ fields, blocked, games, practices = [], teams = [], use
     if (!blockV.date) return;
     if (blockV.type === "window" && (!blockV.startTime || !blockV.endTime)) return;
     const locFields = fields.filter(f => (f.location || "Other") === blockLoc);
-    const entries = locFields.map(f => ({ id: uid(), fieldId: f.id, ...blockV }));
+    const entries = locFields.map(f => ({ id: uid(), fieldId: f.id, ...blockV,
+      startTime: normTime(blockV.startTime), endTime: normTime(blockV.endTime) }));
     await upBlocked([...blocked, ...entries]);
     const bn = blockNotify(entries, games, practices, teams, users, fields, blockLoc);
     if (bn) setBlockAlert(bn);
@@ -2040,7 +2050,8 @@ function ScheduleViewer({ games, practices = [], blocked = [], fields = [], team
   const [qbV, setQbV] = useState({ type:"full", startTime:"", endTime:"", reason:"" });
   const saveQuickBlock = async () => {
     if (qbV.type === "window" && (!qbV.startTime || !qbV.endTime)) return;
-    const entry = { id: uid(), fieldId: quickBlock, date: selDate, ...qbV };
+    const entry = { id: uid(), fieldId: quickBlock, date: selDate, ...qbV,
+      startTime: normTime(qbV.startTime), endTime: normTime(qbV.endTime) };
     await upBlocked([...blocked, entry]);
     const bn = blockNotify([entry], allGames || games, allPractices || practices,
       allTeams || teams, users, fields);
@@ -2147,6 +2158,7 @@ function ScheduleViewer({ games, practices = [], blocked = [], fields = [], team
   // Manually add a single game (for Travel/City teams whose games aren't generated)
   const savePractice = async (p) => {
     const { repeat, ...pv } = p;
+    pv.time = normTime(pv.time); pv.endTime = normTime(pv.endTime);
     const team = teams.find(tm => tm.id === pv.teamId);
     const base = { ...pv, leagueId: activeLeagueId,
       teamName: team?.name || pv.teamName || "", coachName: team?.coachName || "",
@@ -2353,13 +2365,26 @@ function ScheduleViewer({ games, practices = [], blocked = [], fields = [], team
                             background:`${st.color}18`, color:st.color }}>
                             {st.label}
                           </span>
-                          {!viewAll && (
+                          {!viewAll && (blocked.some(b => b.fieldId === f.id && b.date === date && !b.eventType) ? (
+                            <button onClick={() => setConfirm({
+                                title: "Remove block",
+                                detail: `${f.name} — ${fmtDate(date)}`,
+                                message: "Re-opens this field for the day. Anyone previously notified is NOT auto-emailed.",
+                                confirmLabel: "Yes, unblock",
+                                onConfirm: () => upBlocked(blocked.filter(b =>
+                                  !(b.fieldId === f.id && b.date === date && !b.eventType))),
+                              })} title={`Unblock ${f.name} on ${date}`}
+                              style={{ border:"1.5px solid #AE1C44", background:"#AE1C44", color:"#fff",
+                                borderRadius:7, padding:"3px 9px", fontSize:11, fontWeight:700, cursor:"pointer" }}>
+                              Unblock
+                            </button>
+                          ) : (
                             <button onClick={() => setQuickBlock(f.id)} title={`Block ${f.name} on ${date}`}
                               style={{ border:`1.5px solid ${C.border}`, background:C.white, color:C.red,
                                 borderRadius:7, padding:"3px 9px", fontSize:11, fontWeight:700, cursor:"pointer" }}>
                               Block
                             </button>
-                          )}
+                          ))}
                         </div>
                       </div>
                       {fieldEvts.length > 0 && (
