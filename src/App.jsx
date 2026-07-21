@@ -2963,31 +2963,56 @@ function ScheduleGenerator({ teams, fields, games, practices = [], blocked = [],
       if (!baseRounds.length) break;
     }
 
-    const dates = gameDates(startDate, endDate, days);
-    if (!dates.length) { setErr("No valid game dates in selected range for chosen day(s)."); return; }
-    if (dates.length < gamesPerTeam) {
-      setErr(`Only ${dates.length} game dates available but ${gamesPerTeam} games/team needed. Add more dates or reduce games per team.`);
-    }
+    const allDates = gameDates(startDate, endDate, days);
+    if (!allDates.length) { setErr("No valid game dates in selected range for chosen day(s)."); return; }
 
-    const newGames = [];
-    for (let dIdx = 0; dIdx < Math.min(dates.length, allRounds.length); dIdx++) {
+    // ── Block/booking avoidance ──────────────────────────────
+    // For each date, find every OPEN (slot, field) combo, scanning blocks and
+    // existing games/practices across ALL leagues. Fully-blocked dates
+    // (holidays, tournament weekends) are skipped entirely.
+    const scanG = allGames || games, scanP = allPractices || practices;
+    const openCombos = (d) => {
+      const out = [];
+      slots.forEach(tm => compatFields.forEach(f => {
+        if (!findFieldConflicts({ fieldId: f.id, date: d, time: tm }, scanG, scanP, blocked, 90).length)
+          out.push({ f, tm });
+      }));
+      return out;
+    };
+    const dateCombos = allDates.map(d => ({ d, combos: openCombos(d) }));
+    const skippedDates = dateCombos.filter(x => !x.combos.length).map(x => x.d);
+    const usable = dateCombos.filter(x => x.combos.length);
+    if (!usable.length) { setErr("Every date in the range is fully blocked or booked."); return; }
+
+    const newGames = [], tightDates = [];
+    for (let dIdx = 0; dIdx < Math.min(usable.length, allRounds.length); dIdx++) {
+      const { d, combos } = usable[dIdx];
       allRounds[dIdx].forEach(([home, away], gi) => {
+        const c = combos[gi];   // next open field+slot, fields filled per slot
+        if (!c) tightDates.push(d);
+        const f  = c ? c.f  : compatFields[gi % compatFields.length];
+        const tm = c ? c.tm : slots[Math.floor(gi / compatFields.length) % slots.length];
         newGames.push({
           id:           uid(),
           homeTeamId:   home.id,   homeTeamName: home.name,
           awayTeamId:   away.id,   awayTeamName: away.name,
-          fieldId:      compatFields[gi % compatFields.length].id,
-          fieldName:    compatFields[gi % compatFields.length].name,
-          date:         dates[dIdx],
-          // slot advances once per full pass over the fields, so two games in
-          // the same round can never share both a field and a time slot
-          time:         slots[Math.floor(gi / compatFields.length) % slots.length],
+          fieldId:      f.id,      fieldName:    f.name,
+          date:         d,         time:         tm,
           ageGroup,     status:"scheduled",
           leagueId:     activeLeagueId,
         });
       });
     }
     setPreview(newGames);
+
+    const notes = [];
+    if (skippedDates.length)
+      notes.push(`skipped ${skippedDates.length} fully blocked/booked date${skippedDates.length>1?"s":""} (${skippedDates.join(", ")})`);
+    if (usable.length < gamesPerTeam)
+      notes.push(`only ${usable.length} open dates for ${gamesPerTeam} games/team — extend the range or reduce games per team`);
+    if (tightDates.length)
+      notes.push(`${[...new Set(tightDates)].join(", ")}: more games than open field/slot combos — overflow placed on busy slots and will be flagged at save`);
+    setErr(notes.length ? "Note: " + notes.join(" · ") : "");
   };
 
   const [conflictAck, setConflictAck] = useState(false);
@@ -3703,7 +3728,7 @@ function PracticesCoach({ user, team, practices, allPractices, fields, blocked, 
       {modal !== null && (
         <Modal title="Request Practice Field" onClose={() => setModal(null)}>
           <FieldRequestForm
-            fields={fields} blocked={blocked} games={games} requests={requests}
+            fields={fields} blocked={blocked} games={games} practices={allPractices} requests={requests}
             teamId={user.teamId} onSave={handleSubmit} onClose={() => setModal(null)} />
         </Modal>
       )}
@@ -4119,7 +4144,7 @@ function LeagueForm({ initial, onSave, onClose }) {
 /* ═══════════════════════════════════════════════════════════
    FIELD REQUEST FORM  (coach submits)
 ═══════════════════════════════════════════════════════════ */
-function FieldRequestForm({ fields, blocked, games, requests, teamId, onSave, onClose }) {
+function FieldRequestForm({ fields, blocked, games, practices = [], requests, teamId, onSave, onClose }) {
   const [v, setV] = useState({ date:"", startTime:"5:00 PM", endTime:"6:00 PM", fieldId:"", fieldName:"", notes:"" });
   const set = k => e => setV(p => ({...p, [k]:e.target.value}));
 
@@ -4128,29 +4153,23 @@ function FieldRequestForm({ fields, blocked, games, requests, teamId, onSave, on
     setV(p => ({...p, fieldId:e.target.value, fieldName:f?.name||""}));
   };
 
+  // True availability for the requested window: real games, real practices,
+  // imported entries, and blocks — across every league (coach data is unfiltered).
+  const conflictsFor = (fieldId) => {
+    if (!v.date || !v.startTime) return [];
+    return findFieldConflicts({ fieldId, date: v.date, time: v.startTime, endTime: v.endTime },
+      games, practices, blocked, 60);
+  };
   const getStatus = (fieldId) => {
     if (!v.date) return null;
-    const field = fields.find(f => f.id===fieldId);
-    const cap = field?.practiceCapacity ?? 2;
-    const dayBlocks = blocked.filter(b => b.fieldId===fieldId && b.date===v.date);
-    if (dayBlocks.some(b => b.type==="full" || !b.startTime)) return "blocked";
-    const overlapping = v.startTime
-      ? dayBlocks.filter(b => b.type==="window" && practiceOverlapsBlock(v.startTime, b,
-          Math.max(60, timeToMin(v.endTime) - timeToMin(v.startTime))))
-      : [];
-    const gameOverlap = overlapping.filter(b => b.eventType==="game" || b.eventType==="unavailable" || !b.eventType);
-    if (gameOverlap.length) return "window";
-    const pracOverlap = overlapping.filter(b => b.eventType==="practice");
-    const gamesBusy = games.filter(x => x.fieldId===fieldId && x.date===v.date);
-    if (gamesBusy.length) return "game";
-    const pracUsed = pracOverlap.length + requests.filter(r => r.fieldId===fieldId && r.date===v.date && r.status!=="denied").length;
-    if (pracUsed === 0) return "open";
-    if (pracUsed < cap) return "partial";
-    return "busy";
+    const fullDay = blocked.some(b => b.fieldId === fieldId && b.date === v.date
+      && !b.eventType && (b.type === "full" || !b.startTime));
+    if (fullDay) return "blocked";
+    return conflictsFor(fieldId).length ? "busy" : "open";
   };
 
   const selStatus = v.fieldId ? getStatus(v.fieldId) : null;
-  const valid = v.date && v.startTime && v.endTime && v.fieldId;
+  const valid = v.date && v.startTime && v.endTime && v.fieldId && selStatus === "open";
 
   return (
     <div style={{ display:"flex", flexDirection:"column", gap:16 }}>
@@ -4175,12 +4194,32 @@ function FieldRequestForm({ fields, blocked, games, requests, teamId, onSave, on
           {fields.map(f => {
             const s = getStatus(f.id);
             return (
-              <option key={f.id} value={f.id}>
-                {f.name} · {f.location}{s==="blocked"?" — Blocked":s==="window"?" — Time block":s==="busy"?" — Other bookings":""}
+              <option key={f.id} value={f.id} disabled={s === "blocked" || s === "busy"}>
+                {f.name} · {f.location}{s==="blocked" ? " — Blocked" : s==="busy" ? " — Booked" : ""}
               </option>
             );
           })}
         </select>
+
+        {v.date && v.startTime && (() => {
+          const open = fields.filter(f => getStatus(f.id) === "open");
+          return (
+            <div style={{ marginTop:8, fontSize:12.5, fontWeight:600,
+              color: open.length ? "#166534" : C.danger }}>
+              {open.length
+                ? <>Open {v.startTime}–{v.endTime}: {open.slice(0,6).map(f => f.name).join(" · ")}{open.length > 6 ? ` · +${open.length-6} more` : ""}</>
+                : "No fields are open at that time — try a different time or date."}
+            </div>
+          );
+        })()}
+
+        {selStatus === "busy" && (
+          <div style={{ marginTop:8, padding:"8px 12px", background:"#FEF2F2",
+            border:"1px solid #FCA5A5", borderRadius:8, fontSize:12, color:C.danger }}>
+            Already booked then: {conflictsFor(v.fieldId)[0]}. Pick an open field or change the time.
+          </div>
+        )}
+
         {selStatus === "blocked" && (
           <div style={{ marginTop:8, padding:"8px 12px", background:"#FEF2F2",
             border:"1px solid #FCA5A5", borderRadius:8, fontSize:12, color:C.danger }}>
