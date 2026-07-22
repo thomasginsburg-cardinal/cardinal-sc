@@ -386,6 +386,7 @@ const mapRequest = {
     field_id:r.fieldId,    field_name:r.fieldName,
     date:r.date,           start_time:r.startTime,    end_time:r.endTime,
     notes:r.notes??null,   status:r.status,           scheduler_note:r.schedulerNote??null,
+    created_at:r.createdAt??null,
     alt_field_id:r.altFieldId??null, alt_field_name:r.altFieldName??null,
     alt_date:r.altDate??null, alt_start_time:r.altStartTime??null, alt_end_time:r.altEndTime??null,
     age_group:r.ageGroup??null, league_id:r.leagueId??null,
@@ -396,6 +397,7 @@ const mapRequest = {
     fieldId:r.field_id,    fieldName:r.field_name,
     date:r.date,           startTime:r.start_time,    endTime:r.end_time,
     notes:r.notes??"",     status:r.status,           schedulerNote:r.scheduler_note??"",
+    createdAt:r.created_at??"",
     altFieldId:r.alt_field_id??"",  altFieldName:r.alt_field_name??"",
     altDate:r.alt_date??"",  altStartTime:r.alt_start_time??"",  altEndTime:r.alt_end_time??"",
     ageGroup:r.age_group??"",  leagueId:r.league_id??"",
@@ -3596,7 +3598,7 @@ function PracticesCoach({ user, team, practices, allPractices, fields, blocked, 
 
   const myRequests = requests
     .filter(r => r.teamId === user.teamId)
-    .sort((a,b) => b.id.localeCompare(a.id));
+    .sort((a,b) => (a.createdAt || "").localeCompare(b.createdAt || ""));
 
   const upcoming = practices.filter(p => new Date(p.date+"T23:59:59") >= new Date());
   const past     = practices.filter(p => new Date(p.date+"T23:59:59") <  new Date());
@@ -3614,6 +3616,7 @@ function PracticesCoach({ user, team, practices, allPractices, fields, blocked, 
       coachEmail: user.coachEmail||team?.coachEmail||"",
       leagueId:   team?.leagueId||"",
       status:     "pending",
+      createdAt:  new Date().toISOString(),
     };
     await upRequests([...requests, full]);
 
@@ -4325,7 +4328,7 @@ function RequestStatusCard({ req: r, onCancel }) {
 function RequestsAdmin({ requests }) {
   const [filter, setFilter] = useState("pending");
   const filtered = requests.filter(r => filter==="all" || r.status===filter)
-    .sort((a,b) => b.id.localeCompare(a.id));
+    .sort((a,b) => (a.createdAt || "").localeCompare(b.createdAt || ""));
 
   return (
     <div>
@@ -5561,7 +5564,7 @@ function SchedulerRequests({ requests, fields, games, practices, blocked = [], a
 
   const filtered = requests
     .filter(r => filter==="all" || r.status===filter)
-    .sort((a,b) => b.id.localeCompare(a.id));
+    .sort((a,b) => (a.createdAt || "").localeCompare(b.createdAt || ""));
 
   const handleDecision = async ({ req, decision, note, altFieldId, altFieldName, altDate, altStart, altEnd }) => {
     const updated = requests.map(r => r.id!==req.id ? r : {
@@ -5663,6 +5666,8 @@ function SchedulerRequests({ requests, fields, games, practices, blocked = [], a
                     <div style={{ flex:1 }}>
                       <div style={{ display:"flex", gap:10, alignItems:"center", flexWrap:"wrap" }}>
                         <span style={{ fontWeight:700, fontSize:15 }}>{r.teamName}</span>
+                        {r.createdAt && <span style={{ fontSize:11, color:C.muted, marginLeft:8 }}>
+                          received {new Date(r.createdAt).toLocaleString([], { month:"short", day:"numeric", hour:"numeric", minute:"2-digit" })}</span>}
                         <span style={{ fontSize:11, background:C.red, color:"#fff",
                           padding:"2px 7px", borderRadius:8 }}>{r.ageGroup}</span>
                         <span style={{ fontSize:12, color:C.muted }}>via {r.coachName}</span>
