@@ -1518,6 +1518,7 @@ function FieldsManager({ fields, blocked, games, practices = [], teams = [], use
   const [modal,     setModal]    = useState(null);
   const [blockFor,  setBlockFor] = useState(null);
   const [blockLoc,  setBlockLoc] = useState(null);   // location-wide block
+  const [groupBy,   setGroupBy]  = useState("location");   // "location" | "type"
   const [blockV,    setBlockV]   = useState({ date:"", type:"full", startTime:"", endTime:"", reason:"" });
   const [viewDate,  setViewDate] = useState(new Date().toISOString().split("T")[0]);
   const [expanded,  setExpanded] = useState(null);  // field id whose tile is expanded
@@ -1572,8 +1573,28 @@ function FieldsManager({ fields, blocked, games, practices = [], teams = [], use
     setBlockV({ date:"", type:"full", startTime:"", endTime:"", reason:"" });
   };
 
-  // group fields by location, headers injected as full-width grid items
+  // group fields for the grid; headers injected as full-width grid items.
+  // "location" = physical grouping (blocking lives here). "type" = format
+  // grouping: a field appears under EVERY type it supports (types is an array).
   const grouped = (() => {
+    if (groupBy === "type") {
+      const typeSort = (a, b) => {
+        const na = parseInt(a), nb = parseInt(b);
+        if (!isNaN(na) && !isNaN(nb)) return na - nb;
+        if (!isNaN(na)) return -1;
+        if (!isNaN(nb)) return 1;
+        return a.localeCompare(b);
+      };
+      const allTypes = [...new Set(fields.flatMap(f => f.types || []))].sort(typeSort);
+      return allTypes.flatMap(tp => {
+        const flds = fields.filter(f => (f.types || []).includes(tp))
+          .slice().sort((a, b) => a.name.localeCompare(b.name));
+        return [
+          { _header: true, loc: `${tp} fields`, count: flds.length, _noBlock: true },
+          ...flds.map(f => ({ ...f, _gkey: `${tp}:${f.id}` })),
+        ];
+      });
+    }
     const by = {};
     fields.forEach(f => { const k = f.location || "Other"; (by[k] = by[k] || []).push(f); });
     return Object.keys(by).sort().flatMap(loc => [
@@ -1651,6 +1672,17 @@ function FieldsManager({ fields, blocked, games, practices = [], teams = [], use
             <Btn onClick={() => importRef.current?.click()} outline disabled={importing}>
               {importing ? "Importing…" : "Import Schedule"}
             </Btn>
+            <div style={{ display:"flex", background:C.bg, borderRadius:9, padding:3,
+              border:`1px solid ${C.border}`, marginRight:4 }}>
+              {[["location","By location"],["type","By type"]].map(([v,l]) => (
+                <button key={v} onClick={() => setGroupBy(v)} style={{
+                  padding:"6px 13px", borderRadius:7, border:"none", cursor:"pointer",
+                  fontSize:13, fontWeight:600, fontFamily:"var(--font-body)",
+                  background: groupBy===v ? C.white : "transparent",
+                  color: groupBy===v ? C.red : C.sub,
+                  boxShadow: groupBy===v ? "var(--sticker-sm)" : "none" }}>{l}</button>
+              ))}
+            </div>
             <Btn onClick={() => setModal({})}>＋ Add Field</Btn>
           </div>
         } />
@@ -1682,11 +1714,13 @@ function FieldsManager({ fields, blocked, games, practices = [], teams = [], use
               <span style={{ fontFamily:"var(--font-display)", fontWeight:700, fontSize:17, color:"var(--ink)" }}>
                 {item.loc}</span>
               <span className="csc-tag" style={{ fontSize:10.5 }}>{item.count} field{item.count!==1?"s":""}</span>
-              <button onClick={() => setBlockLoc(item.loc)}
-                style={{ marginLeft:"auto", border:`1.5px solid ${C.border}`, background:C.white, color:C.red,
-                  borderRadius:8, padding:"5px 12px", fontSize:12, fontWeight:700, cursor:"pointer" }}>
-                Block location
-              </button>
+              {!item._noBlock && (
+                <button onClick={() => setBlockLoc(item.loc)}
+                  style={{ marginLeft:"auto", border:`1.5px solid ${C.border}`, background:C.white, color:C.red,
+                    borderRadius:8, padding:"5px 12px", fontSize:12, fontWeight:700, cursor:"pointer" }}>
+                  Block location
+                </button>
+              )}
             </div>
           );
           const field = item;
@@ -1697,7 +1731,7 @@ function FieldsManager({ fields, blocked, games, practices = [], teams = [], use
           const tint = `${slot.color}0D`;
 
           return (
-            <div key={field.id} style={{ background:C.white, borderRadius:11,
+            <div key={field._gkey || field.id} style={{ background:C.white, borderRadius:11,
               border:`1px solid ${C.border}`, borderLeft:`3px solid ${slot.color}`,
               overflow:"hidden", boxShadow: isOpen ? "0 4px 14px rgba(0,0,0,0.10)" : "0 1px 3px rgba(0,0,0,0.04)",
               transition:"box-shadow 0.12s", alignSelf:"start" }}>
@@ -5668,6 +5702,20 @@ function SchedulerRequests({ requests, fields, games, practices, blocked = [], a
                         <span style={{ fontWeight:700, fontSize:15 }}>{r.teamName}</span>
                         {r.createdAt && <span style={{ fontSize:11, color:C.muted, marginLeft:8 }}>
                           received {new Date(r.createdAt).toLocaleString([], { month:"short", day:"numeric", hour:"numeric", minute:"2-digit" })}</span>}
+                        {r.status === "pending" && (() => {
+                          const c = findFieldConflicts(
+                            { fieldId: r.fieldId, date: r.date, time: r.startTime, endTime: r.endTime },
+                            allGames || games, allPractices || practices, blocked, 60);
+                          return c.length ? (
+                            <div style={{ fontSize:12, color:"#D02350", fontWeight:700, marginTop:3 }}>
+                              ⚠ Conflict — {c[0]}{c.length > 1 ? ` (+${c.length-1} more)` : ""}
+                            </div>
+                          ) : (
+                            <div style={{ fontSize:11.5, color:"#166534", fontWeight:600, marginTop:3 }}>
+                              ✓ Slot open
+                            </div>
+                          );
+                        })()}
                         <span style={{ fontSize:11, background:C.red, color:"#fff",
                           padding:"2px 7px", borderRadius:8 }}>{r.ageGroup}</span>
                         <span style={{ fontSize:12, color:C.muted }}>via {r.coachName}</span>
