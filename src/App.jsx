@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import { createClient } from "@supabase/supabase-js";
 
 /* ─── SUPABASE CLIENT ────────────────────────────────────── */
@@ -2238,12 +2238,24 @@ function ScheduleViewer({ games, practices = [], blocked = [], fields = [], team
 
     if (repeat && !pv.id) {   // ── recurring series ──
       const dates = expandWeeklyDates(pv.date, repeat.until, repeat.days);
-      const plan = dates.map(d => ({ date: d,
-        clash: findFieldConflicts({ fieldId: pv.fieldId, date: d, time: pv.time, endTime: pv.endTime },
-          scanGames, scanPractices, blocked, 60)[0] || null }));
-      const create = plan.filter(x => !x.clash), skipped = plan.filter(x => x.clash);
+      // Blocks are hard (field is closed → date skipped). Overlapping bookings
+      // are ADVISORY, matching the rest of the app — clubs share fields for
+      // practices deliberately, so those dates are created and labelled shared.
+      const plan = dates.map(d => {
+        const clashes = findFieldConflicts(
+          { fieldId: pv.fieldId, date: d, time: pv.time, endTime: pv.endTime },
+          scanGames, scanPractices, blocked, 60);
+        // Hard: blocks AND games — a game fills the whole field. Only
+        // practice-vs-practice overlap is shareable.
+        const blockClash = clashes.find(c => c.startsWith("blocked") || c.includes(" game: ")) || null;
+        return { date: d, blockClash,
+                 shareClash: blockClash ? null : (clashes[0] || null) };
+      });
+      const create  = plan.filter(x => !x.blockClash);
+      const skipped = plan.filter(x => x.blockClash);
+      const shared  = create.filter(x => x.shareClash);
       if (!create.length) {
-        reportSaveError("Every date in that series conflicts with existing bookings or blocks.");
+        reportSaveError("Every date in that series is unavailable (field blocked or a game is scheduled) — pick another field or time.");
         return;
       }
       setPracticeModal(null);
@@ -2251,15 +2263,18 @@ function ScheduleViewer({ games, practices = [], blocked = [], fields = [], team
       setConfirm({
         title: "Create recurring practices",
         detail: `${base.teamName}: ${create.length} session${create.length > 1 ? "s" : ""} · ${pv.time}${pv.endTime ? `–${pv.endTime}` : ""} · ${fname}`,
-        sub: skipped.length ? `Skipping ${skipped.length} conflicting date${skipped.length > 1 ? "s" : ""}: ${skipped.slice(0, 3).map(x => x.date).join(", ")}${skipped.length > 3 ? " …" : ""}` : "",
-        message: "Each session is its own practice, so single dates can be moved or cancelled later (with notices).",
+        sub: [
+          skipped.length ? `Skipping ${skipped.length} unavailable date${skipped.length > 1 ? "s" : ""} (blocked or game scheduled): ${skipped.slice(0, 3).map(x => x.date).join(", ")}${skipped.length > 3 ? " …" : ""}.` : "",
+          shared.length ? `${shared.length} date${shared.length > 1 ? "s" : ""} share the field with existing bookings (e.g. ${shared[0].date}: ${shared[0].shareClash}).` : "",
+        ].filter(Boolean).join(" "),
+        message: "Each session is its own practice, so single dates can be moved or cancelled later (with notices). Field sharing is fine for half-field practices.",
         confirmLabel: `Create ${create.length} practices`,
         onConfirm: async () => {
           const rows = create.map(x => ({ ...base, id: uid(), date: x.date }));
           await upPractices([...practices, ...rows]);
           const recipients = practiceRecipients(base, teams, users);
           if (recipients.length) {
-            const { subject, html } = buildSeriesEmail(base, rows, skipped, fname);
+            const { subject, html } = buildSeriesEmail(base, rows, skipped, fname, shared);
             setNotify({ kind: "new", game: { ...base, _practice: true }, changes: [], recipients,
               custom: { title: "Notify about practice schedule",
                 headline: `${base.teamName} — Practice series`,
@@ -3820,7 +3835,7 @@ function expandWeeklyDates(start, until, days) {   // days: 0=Sun … 6=Sat
   }
   return out;
 }
-function buildSeriesEmail(base, rows, skipped, fieldName) {
+function buildSeriesEmail(base, rows, skipped, fieldName, shared = []) {
   const range = `${base.time}${base.endTime ? `–${base.endTime}` : ""}`;
   const subject = `Practice schedule: ${base.teamName} — ${rows.length} sessions`;
   const list = rows.map(r => `<tr><td style="padding:4px 0;font-size:13px;color:#231F20">${r.date}</td>
@@ -3830,7 +3845,9 @@ function buildSeriesEmail(base, rows, skipped, fieldName) {
     <p style="margin:0 0 14px;color:#231F20;font-size:14px">${range} &middot; ${fieldName}</p>
     <table cellpadding="0" cellspacing="0" style="width:100%">${list}</table>
     ${skipped.length ? `<p style="margin:14px 0 0;font-size:12.5px;color:#D02350">
-      Skipped (field already booked): ${skipped.map(s => s.date).join(", ")}</p>` : ""}
+      Skipped (field blocked or game scheduled): ${skipped.map(s => s.date).join(", ")}</p>` : ""}
+    ${(shared && shared.length) ? `<p style="margin:10px 0 0;font-size:12.5px;color:#5A5358">
+      Shared field (another booking at the same time): ${shared.map(s => s.date).join(", ")}</p>` : ""}
     <p style="margin-top:14px;color:#938C90;font-size:12px">Single sessions may still move — you'll get a notice if one does.</p>`);
   return { subject, html };
 }
@@ -5980,16 +5997,36 @@ function SectionLabel({ children, style }) {
 }
 
 function Btn({ children, onClick, full, outline, disabled }) {
+  // Double-click guard: async handlers (any onClick returning a promise) lock
+  // this button until they settle. The ref is the real lock — state alone
+  // can't stop two clicks landing before a re-render.
+  const [busy, setBusy] = useState(false);
+  const lock  = useRef(false);
+  const alive = useRef(true);
+  useEffect(() => () => { alive.current = false; }, []);
+  const handle = (e) => {
+    if (lock.current || disabled || !onClick) return;
+    const r = onClick(e);
+    if (r && typeof r.then === "function") {
+      lock.current = true;
+      setBusy(true);
+      r.finally(() => {
+        lock.current = false;
+        if (alive.current) setBusy(false);
+      });
+    }
+  };
+  const off = disabled || busy;
   return (
-    <button onClick={onClick} disabled={disabled} style={{
+    <button onClick={handle} disabled={off} style={{
       padding:"11px 22px", borderRadius:"var(--r-sm)", fontSize:14, fontWeight:600,
-      fontFamily:"var(--font-display)", letterSpacing:0.3, cursor:disabled?"not-allowed":"pointer",
+      fontFamily:"var(--font-display)", letterSpacing:0.3, cursor:off?"not-allowed":"pointer",
       width:full?"100%":"auto",
-      background:outline?C.white:disabled?"#D6D3D5":C.red,
+      background:outline?C.white:off?"#D6D3D5":C.red,
       color:outline?C.red:C.white,
-      border:`1.5px solid ${outline?C.red:disabled?"#D6D3D5":C.red}`,
-      boxShadow:(outline||disabled)?"none":"var(--sticker-red)",
-      transition:"transform .12s, background .12s", 
+      border:`1.5px solid ${outline?C.red:off?"#D6D3D5":C.red}`,
+      boxShadow:(outline||off)?"none":"var(--sticker-red)",
+      transition:"transform .12s, background .12s",
     }}>{children}</button>
   );
 }
