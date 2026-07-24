@@ -114,6 +114,16 @@ function practiceRecipients(practice, teams = [], users = []) {
 }
 /* Find existing bookings that clash with a candidate slot on a field+date.
    durMin: assumed length of the candidate if it has no end time. */
+function overlappingPractices({ fieldId, date, time, endTime }, practices = [], durMin = 60) {
+  const s = timeToMin(time);
+  const e = endTime ? timeToMin(endTime) : (s >= 0 ? s + durMin : -1);
+  return practices.filter(p => {
+    if (p.fieldId !== fieldId || p.date !== date) return false;
+    const bs = timeToMin(p.time);
+    const be = p.endTime ? timeToMin(p.endTime) : (bs >= 0 ? bs + 60 : -1);
+    return s >= 0 && bs >= 0 && s < be && bs < e;
+  });
+}
 function findFieldConflicts({ fieldId, date, time, endTime, excludeGameId }, games = [], practices = [], blocked = [], durMin = 90) {
   const s = timeToMin(time);
   const e = endTime ? timeToMin(endTime) : (s >= 0 ? s + durMin : -1);
@@ -4207,23 +4217,29 @@ function FieldRequestForm({ fields, blocked, games, practices = [], requests, te
     setV(p => ({...p, fieldId:e.target.value, fieldName:f?.name||""}));
   };
 
-  // True availability for the requested window: real games, real practices,
-  // imported entries, and blocks — across every league (coach data is unfiltered).
-  const conflictsFor = (fieldId) => {
-    if (!v.date || !v.startTime) return [];
-    return findFieldConflicts({ fieldId, date: v.date, time: v.startTime, endTime: v.endTime },
-      games, practices, blocked, 60);
-  };
+  // Capacity-aware availability: games/blocks fill the whole field (hard);
+  // practices share it up to the field's practiceCapacity (default 2).
+  const win = (fieldId) => ({ fieldId, date: v.date, time: v.startTime, endTime: v.endTime });
+  const hardFor  = (fieldId) => (!v.date || !v.startTime) ? []
+    : findFieldConflicts(win(fieldId), games, [], blocked, 60);
+  const pracsFor = (fieldId) => (!v.date || !v.startTime) ? []
+    : overlappingPractices(win(fieldId), practices, 60);
+  const conflictsFor = (fieldId) => hardFor(fieldId);
   const getStatus = (fieldId) => {
     if (!v.date) return null;
     const fullDay = blocked.some(b => b.fieldId === fieldId && b.date === v.date
       && !b.eventType && (b.type === "full" || !b.startTime));
     if (fullDay) return "blocked";
-    return conflictsFor(fieldId).length ? "busy" : "open";
+    if (hardFor(fieldId).length) return "busy";
+    const cap = fields.find(f => f.id === fieldId)?.practiceCapacity ?? 2;
+    const n = pracsFor(fieldId).length;
+    if (n >= cap) return "full";
+    if (n > 0) return "share";
+    return "open";
   };
 
   const selStatus = v.fieldId ? getStatus(v.fieldId) : null;
-  const valid = v.date && v.startTime && v.endTime && v.fieldId && selStatus === "open";
+  const valid = v.date && v.startTime && v.endTime && v.fieldId && (selStatus === "open" || selStatus === "share");
 
   return (
     <div style={{ display:"flex", flexDirection:"column", gap:16 }}>
@@ -4248,24 +4264,32 @@ function FieldRequestForm({ fields, blocked, games, practices = [], requests, te
           {fields.map(f => {
             const s = getStatus(f.id);
             return (
-              <option key={f.id} value={f.id} disabled={s === "blocked" || s === "busy"}>
-                {f.name} · {f.location}{s==="blocked" ? " — Blocked" : s==="busy" ? " — Booked" : ""}
+              <option key={f.id} value={f.id} disabled={s === "blocked" || s === "busy" || s === "full"}>
+                {f.name} · {f.location}{s==="blocked" ? " — Blocked" : s==="busy" ? " — Booked"
+                  : s==="full" ? " — Full" : s==="share" ? ` — Sharing (${pracsFor(f.id).length}/${fields.find(x=>x.id===f.id)?.practiceCapacity ?? 2})` : ""}
               </option>
             );
           })}
         </select>
 
         {v.date && v.startTime && (() => {
-          const open = fields.filter(f => getStatus(f.id) === "open");
+          const open  = fields.filter(f => getStatus(f.id) === "open");
+          const share = fields.filter(f => getStatus(f.id) === "share");
           return (
             <div style={{ marginTop:8, fontSize:12.5, fontWeight:600,
-              color: open.length ? "#166534" : C.danger }}>
-              {open.length
-                ? <>Open {v.startTime}–{v.endTime}: {open.slice(0,6).map(f => f.name).join(" · ")}{open.length > 6 ? ` · +${open.length-6} more` : ""}</>
-                : "No fields are open at that time — try a different time or date."}
+              color: (open.length || share.length) ? "#166534" : C.danger }}>
+              {open.length > 0 && <>Open {v.startTime}–{v.endTime}: {open.slice(0,6).map(f => f.name).join(" · ")}{open.length > 6 ? ` · +${open.length-6} more` : ""}</>}
+              {open.length === 0 && share.length > 0 && <>No empty fields, but half-field sharing is available: {share.slice(0,4).map(f => f.name).join(" · ")}</>}
+              {open.length === 0 && share.length === 0 && "No fields are open at that time — try a different time or date."}
             </div>
           );
         })()}
+        {selStatus === "share" && (
+          <div style={{ marginTop:8, padding:"8px 12px", background:"#FFF8E6",
+            border:"1px solid #F5C97B", borderRadius:8, fontSize:12, color:"#92400E" }}>
+            Half-field: you'd share with {pracsFor(v.fieldId).map(p => `${p.teamName || "another team"} (${normTime(p.time) || p.time})`).join(", ")}.
+          </div>
+        )}
 
         {selStatus === "busy" && (
           <div style={{ marginTop:8, padding:"8px 12px", background:"#FEF2F2",
@@ -5632,11 +5656,16 @@ function SchedulerRequests({ requests, fields, games, practices, blocked = [], a
     // coach submitted). Conflicts abort before anything is written, so the
     // request stays pending and nothing double-books.
     if (decision === "approved") {
-      const clash = findFieldConflicts(
-        { fieldId: req.fieldId, date: req.date, time: req.startTime, endTime: req.endTime },
-        allGames || games, allPractices || practices, blocked, 60);
-      if (clash.length) {
-        reportSaveError(`Can't approve — ${req.fieldName} already has ${clash[0]} on ${req.date}. Suggest an alternative time instead.`);
+      const reqWin = { fieldId: req.fieldId, date: req.date, time: req.startTime, endTime: req.endTime };
+      const hard = findFieldConflicts(reqWin, allGames || games, [], blocked, 60);
+      if (hard.length) {
+        reportSaveError(`Can't approve — ${req.fieldName} already has ${hard[0]} on ${req.date}. Suggest an alternative time instead.`);
+        return;
+      }
+      const cap = fields.find(f => f.id === req.fieldId)?.practiceCapacity ?? 2;
+      const sharing = overlappingPractices(reqWin, allPractices || practices, 60);
+      if (sharing.length >= cap) {
+        reportSaveError(`Can't approve — ${req.fieldName} is at practice capacity (${sharing.length}/${cap}) on ${req.date}. Suggest an alternative time instead.`);
         return;
       }
     }
@@ -5720,14 +5749,26 @@ function SchedulerRequests({ requests, fields, games, practices, blocked = [], a
                         {r.createdAt && <span style={{ fontSize:11, color:C.muted, marginLeft:8 }}>
                           received {new Date(r.createdAt).toLocaleString([], { month:"short", day:"numeric", hour:"numeric", minute:"2-digit" })}</span>}
                         {r.status === "pending" && (() => {
-                          const c = findFieldConflicts(
-                            { fieldId: r.fieldId, date: r.date, time: r.startTime, endTime: r.endTime },
-                            allGames || games, allPractices || practices, blocked, 60);
-                          return c.length ? (
+                          const w = { fieldId: r.fieldId, date: r.date, time: r.startTime, endTime: r.endTime };
+                          const hard = findFieldConflicts(w, allGames || games, [], blocked, 60);
+                          if (hard.length) return (
                             <div style={{ fontSize:12, color:"#D02350", fontWeight:700, marginTop:3 }}>
-                              ⚠ Conflict — {c[0]}{c.length > 1 ? ` (+${c.length-1} more)` : ""}
+                              ⚠ Conflict — {hard[0]}{hard.length > 1 ? ` (+${hard.length-1} more)` : ""}
                             </div>
-                          ) : (
+                          );
+                          const cap = fields.find(f => f.id === r.fieldId)?.practiceCapacity ?? 2;
+                          const sh = overlappingPractices(w, allPractices || practices, 60);
+                          if (sh.length >= cap) return (
+                            <div style={{ fontSize:12, color:"#D02350", fontWeight:700, marginTop:3 }}>
+                              ⚠ Field at practice capacity ({sh.length}/{cap})
+                            </div>
+                          );
+                          if (sh.length) return (
+                            <div style={{ fontSize:11.5, color:"#92400E", fontWeight:700, marginTop:3 }}>
+                              ◐ Shares field ({sh.length + 1}/{cap}) with {sh[0].teamName || "another team"}
+                            </div>
+                          );
+                          return (
                             <div style={{ fontSize:11.5, color:"#166534", fontWeight:600, marginTop:3 }}>
                               ✓ Slot open
                             </div>
