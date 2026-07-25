@@ -3430,6 +3430,31 @@ function GameCard({ game, teamId, past, blocked = [] }) {
    FIELD CALENDAR (shared read-only view)
 ═══════════════════════════════════════════════════════════ */
 function FieldCalendarView({ fields, blocked, games, practices = [] }) {
+  const [groupBy, setGroupBy] = useState("type");   // coaches think in formats first
+  const grouped = (() => {
+    if (groupBy === "type") {
+      const typeSort = (a, b) => {
+        const na = parseInt(a), nb = parseInt(b);
+        if (!isNaN(na) && !isNaN(nb)) return na - nb;
+        if (!isNaN(na)) return -1;
+        if (!isNaN(nb)) return 1;
+        return a.localeCompare(b);
+      };
+      const allTypes = [...new Set(fields.flatMap(f => f.types || []))].sort(typeSort);
+      return allTypes.flatMap(tp => {
+        const flds = fields.filter(f => (f.types || []).includes(tp))
+          .slice().sort((a, b) => a.name.localeCompare(b.name));
+        return [{ _header: true, loc: `${tp} fields`, count: flds.length },
+                ...flds.map(f => ({ ...f, _gkey: `${tp}:${f.id}` }))];
+      });
+    }
+    const by = {};
+    fields.forEach(f => { const k = f.location || "Other"; (by[k] = by[k] || []).push(f); });
+    return Object.keys(by).sort().flatMap(loc => [
+      { _header: true, loc, count: by[loc].length },
+      ...by[loc].slice().sort((a, b) => a.name.localeCompare(b.name)),
+    ]);
+  })();
   const [date, setDate] = useState(new Date().toISOString().split("T")[0]);
   const dayGames     = games.filter(g => g.date===date);
   const dayPractices = practices.filter(p => p.date===date);
@@ -3437,7 +3462,19 @@ function FieldCalendarView({ fields, blocked, games, practices = [] }) {
 
   return (
     <div>
-      <PageHeader title="Field Calendar" subtitle="Daily field availability at a glance" />
+      <PageHeader title="Field Calendar" subtitle="Daily field availability at a glance"
+        action={
+          <div style={{ display:"flex", background:C.bg, borderRadius:9, padding:3, border:`1px solid ${C.border}` }}>
+            {[["type","By type"],["location","By location"]].map(([v,l]) => (
+              <button key={v} onClick={() => setGroupBy(v)} style={{
+                padding:"6px 13px", borderRadius:7, border:"none", cursor:"pointer",
+                fontSize:13, fontWeight:600, fontFamily:"var(--font-body)",
+                background: groupBy===v ? C.white : "transparent",
+                color: groupBy===v ? C.red : C.sub,
+                boxShadow: groupBy===v ? "var(--sticker-sm)" : "none" }}>{l}</button>
+            ))}
+          </div>
+        } />
       <div style={{ display:"flex", alignItems:"center", gap:12, marginBottom:24,
         background:C.white, padding:"14px 18px", borderRadius:10, border:`1px solid ${C.border}` }}>
         <span style={{ fontSize:13, fontWeight:600, color:C.text }}>Viewing:</span>
@@ -3457,7 +3494,16 @@ function FieldCalendarView({ fields, blocked, games, practices = [] }) {
         </div>
       </div>
       <div style={{ display:"grid", gridTemplateColumns:"repeat(auto-fill,minmax(260px,1fr))", gap:12 }}>
-        {fields.map(field => {
+        {grouped.map(item => {
+          if (item._header) return (
+            <div key={"h-" + item.loc} style={{ gridColumn:"1 / -1", display:"flex", alignItems:"center",
+              gap:10, marginTop:8, borderBottom:`1.5px solid ${C.border}`, paddingBottom:8 }}>
+              <span style={{ fontFamily:"var(--font-display)", fontWeight:700, fontSize:17, color:"var(--ink)" }}>
+                {item.loc}</span>
+              <span className="csc-tag" style={{ fontSize:10.5 }}>{item.count} field{item.count!==1?"s":""}</span>
+            </div>
+          );
+          const field = item;
           const cap        = field.practiceCapacity ?? 2;
           const fBlocks    = dayBlocked.filter(b => b.fieldId===field.id);
           const isFullDay  = fBlocks.some(b => b.type==="full" || !b.startTime);
@@ -3478,7 +3524,7 @@ function FieldCalendarView({ fields, blocked, games, practices = [] }) {
           else                          { borderCol=C.success;   statusLabel="Open"; }
 
           return (
-            <div key={field.id} style={{ background:C.white, borderRadius:12, overflow:"hidden",
+            <div key={field._gkey || field.id} style={{ background:C.white, borderRadius:12, overflow:"hidden",
               border:`1px solid ${C.border}`, borderTop:`4px solid ${borderCol}` }}>
               <div style={{ padding:"12px 14px" }}>
                 <div style={{ fontWeight:700, fontSize:14, color:C.text }}>{field.name}</div>
@@ -5258,7 +5304,7 @@ function LiningTracker({ fields, games, liningLogs, upLiningLogs, user, today })
           const isLogging = logging === field.id;
 
           return (
-            <div key={field.id} style={{ background:C.white, borderRadius:12, overflow:"hidden",
+            <div key={field._gkey || field.id} style={{ background:C.white, borderRadius:12, overflow:"hidden",
               border:`1px solid ${C.border}`, boxShadow:"0 1px 4px rgba(0,0,0,0.05)" }}>
               {/* Colour-coded top bar */}
               <div style={{ height:4, background:status.color }} />
