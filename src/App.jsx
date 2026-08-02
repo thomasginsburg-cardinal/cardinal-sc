@@ -464,15 +464,24 @@ const mapPractice = {
 // Diffs newArr vs oldArr → deletes removed rows, upserts new/changed rows.
 async function syncTable(table, newArr, oldArr, mapper) {
   let ok = true;
-  const oldIds   = new Set((oldArr ?? []).map(x => x.id));
+  const oldById  = new Map((oldArr ?? []).map(x => [x.id, x]));
   const newIds   = new Set((newArr ?? []).map(x => x.id));
-  const toDelete = [...oldIds].filter(id => !newIds.has(id));
+  const toDelete = [...oldById.keys()].filter(id => !newIds.has(id));
+  // Diff-aware: only rows that are new or actually changed go over the wire —
+  // never the whole table. (toRow output is compared, so UI-only fields
+  // can't cause phantom writes.)
+  const changed = (newArr ?? []).filter(r => {
+    const old = oldById.get(r.id);
+    if (!old) return true;
+    try { return JSON.stringify(mapper.toRow(r)) !== JSON.stringify(mapper.toRow(old)); }
+    catch { return true; }
+  });
   if (toDelete.length) {
     const { error } = await sb.from(table).delete().in("id", toDelete);
     if (error) { ok = false; console.error(`[CSC] delete ${table}:`, error.message); }
   }
-  if (newArr.length) {
-    const { error } = await sb.from(table).upsert(newArr.map(mapper.toRow), { onConflict: "id" });
+  if (changed.length) {
+    const { error } = await sb.from(table).upsert(changed.map(mapper.toRow), { onConflict: "id" });
     if (error) { ok = false; console.error(`[CSC] upsert ${table}:`, error.message); }
   }
   if (!ok) reportSaveError(
@@ -3711,9 +3720,15 @@ function PracticesCoach({ user, team, practices, allPractices, fields, blocked, 
   const pending  = myRequests.filter(r => r.status === "pending");
   const decided  = myRequests.filter(r => r.status !== "pending");
 
-  const handleSubmit = async (req) => {
-    const full = {
-      ...req, id: uid(),
+  const handleSubmit = async (reqIn) => {
+    const { repeat, ...req } = reqIn;
+    const dates = (repeat && repeat.days?.length && repeat.until)
+      ? expandWeeklyDates(req.date, repeat.until, repeat.days).slice(0, 30)   // sanity cap
+      : [req.date];
+    if (!dates.length) { reportSaveError("No dates match that repeat pattern."); return; }
+    const stamp = new Date().toISOString();
+    const base = {
+      ...req,
       teamId:     user.teamId,
       teamName:   team?.name||"My Team",
       ageGroup:   team?.ageGroup||"",
@@ -3721,21 +3736,25 @@ function PracticesCoach({ user, team, practices, allPractices, fields, blocked, 
       coachEmail: user.coachEmail||team?.coachEmail||"",
       leagueId:   team?.leagueId||"",
       status:     "pending",
-      createdAt:  new Date().toISOString(),
+      createdAt:  stamp,
     };
-    await upRequests([...requests, full]);
+    const fulls = dates.map(d => ({ ...base, id: uid(), date: d }));
+    await upRequests([...requests, ...fulls]);
 
-    // Email field scheduler
+    // One email to the scheduler covering the whole batch
+    const dateList = dates.map(d =>
+      new Date(d+"T12:00:00").toLocaleDateString("en-US",{weekday:"short",month:"short",day:"numeric"})).join(", ");
     await sendEmail({
       to: SCHED_EMAIL,
-      subject: `New Practice Request — ${full.teamName}`,
+      subject: `New Practice Request — ${base.teamName}${dates.length>1?` (${dates.length} dates)`:""}`,
       html: cscEmailBrand("New practice request", `
-        <p><strong>Team:</strong> ${full.teamName} (${full.ageGroup})</p>
-        <p><strong>Coach:</strong> ${full.coachName}</p>
-        <p><strong>Requested Field:</strong> ${full.fieldName}</p>
-        <p><strong>Date:</strong> ${new Date(full.date+"T12:00:00").toLocaleDateString("en-US",{weekday:"long",month:"long",day:"numeric",year:"numeric"})}</p>
-        <p><strong>Time:</strong> ${fmtTime(full.startTime)} – ${fmtTime(full.endTime)}</p>
-        ${full.notes ? `<p><strong>Notes:</strong> ${full.notes}</p>` : ""}
+        <p><strong>Team:</strong> ${base.teamName} (${base.ageGroup})</p>
+        <p><strong>Coach:</strong> ${base.coachName}</p>
+        <p><strong>Requested Field:</strong> ${base.fieldName}</p>
+        <p><strong>${dates.length>1?`Dates (${dates.length})`:"Date"}:</strong> ${dateList}</p>
+        <p><strong>Time:</strong> ${fmtTime(base.startTime)} – ${fmtTime(base.endTime)}</p>
+        ${base.notes ? `<p><strong>Notes:</strong> ${base.notes}</p>` : ""}
+        ${dates.length>1 ? `<p style="color:#5A5358;font-size:13px">Each date is a separate request — approve or suggest alternatives per date.</p>` : ""}
         <p><a href="${window.location.origin}" style="color:#D02350;font-weight:bold">Log in to review &rarr;</a></p>
       `),
     });
@@ -4255,7 +4274,8 @@ function LeagueForm({ initial, onSave, onClose }) {
    FIELD REQUEST FORM  (coach submits)
 ═══════════════════════════════════════════════════════════ */
 function FieldRequestForm({ fields, blocked, games, practices = [], requests, teamId, onSave, onClose }) {
-  const [v, setV] = useState({ date:"", startTime:"5:00 PM", endTime:"6:00 PM", fieldId:"", fieldName:"", notes:"" });
+  const [v, setV] = useState({ date:"", startTime:"5:00 PM", endTime:"6:00 PM", fieldId:"", fieldName:"", notes:"",
+    repeat:false, repeatDays:[], repeatUntil:"" });
   const set = k => e => setV(p => ({...p, [k]:e.target.value}));
 
   const handleFieldChange = e => {
@@ -4285,7 +4305,8 @@ function FieldRequestForm({ fields, blocked, games, practices = [], requests, te
   };
 
   const selStatus = v.fieldId ? getStatus(v.fieldId) : null;
-  const valid = v.date && v.startTime && v.endTime && v.fieldId && (selStatus === "open" || selStatus === "share");
+  const valid = v.date && v.startTime && v.endTime && v.fieldId && (selStatus === "open" || selStatus === "share")
+    && (!v.repeat || (v.repeatDays.length && v.repeatUntil));
 
   return (
     <div style={{ display:"flex", flexDirection:"column", gap:16 }}>
@@ -4317,6 +4338,38 @@ function FieldRequestForm({ fields, blocked, games, practices = [], requests, te
             );
           })}
         </select>
+
+        <div style={{ marginTop:14 }}>
+          <label style={{ display:"flex", alignItems:"center", gap:8, fontSize:13.5, fontWeight:600,
+            color:C.text, cursor:"pointer" }}>
+            <input type="checkbox" checked={v.repeat} onChange={e => setV(p => ({ ...p,
+              repeat: e.target.checked,
+              repeatDays: e.target.checked && !p.repeatDays.length && p.date
+                ? [new Date(p.date + "T12:00:00").getDay()] : p.repeatDays }))} />
+            Repeats weekly (one request per date)
+          </label>
+          {v.repeat && (
+            <div style={{ marginTop:10, display:"flex", flexDirection:"column", gap:10 }}>
+              <div style={{ display:"flex", gap:6 }}>
+                {["Su","Mo","Tu","We","Th","Fr","Sa"].map((d, i) => (
+                  <button key={d} type="button" onClick={() => setV(p => ({ ...p,
+                    repeatDays: p.repeatDays.includes(i)
+                      ? p.repeatDays.filter(x => x !== i) : [...p.repeatDays, i] }))}
+                    style={{ width:38, height:34, borderRadius:9, fontSize:12, fontWeight:700, cursor:"pointer",
+                      border:`1.5px solid ${v.repeatDays.includes(i) ? C.red : C.border}`,
+                      background: v.repeatDays.includes(i) ? C.red : C.white,
+                      color: v.repeatDays.includes(i) ? C.white : C.sub }}>{d}</button>
+                ))}
+              </div>
+              <FInput label="Repeat until" type="date" value={v.repeatUntil}
+                onChange={e => setV(p => ({ ...p, repeatUntil: e.target.value }))} />
+              <div style={{ fontSize:11.5, color:C.muted }}>
+                Each date is reviewed separately — your scheduler can approve some dates and
+                suggest alternatives for others.
+              </div>
+            </div>
+          )}
+        </div>
 
         {v.date && v.startTime && (() => {
           const open  = fields.filter(f => getStatus(f.id) === "open");
