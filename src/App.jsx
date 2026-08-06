@@ -1538,7 +1538,8 @@ function FieldsManager({ fields, blocked, games, practices = [], teams = [], use
   const [blockFor,  setBlockFor] = useState(null);
   const [blockLoc,  setBlockLoc] = useState(null);   // location-wide block
   const [groupBy,   setGroupBy]  = useState("location");   // "location" | "type"
-  const [blockV,    setBlockV]   = useState({ date:"", type:"full", startTime:"", endTime:"", reason:"" });
+  const [blockV,    setBlockV]   = useState({ date:"", type:"full", startTime:"", endTime:"", reason:"",
+    repeat:false, repeatDays:[], repeatUntil:"" });
   const [viewDate,  setViewDate] = useState(new Date().toISOString().split("T")[0]);
   const [expanded,  setExpanded] = useState(null);  // field id whose tile is expanded
   const [importing, setImporting] = useState(false);
@@ -1568,13 +1569,18 @@ function FieldsManager({ fields, blocked, games, practices = [], teams = [], use
   const handleBlock = async () => {
     if (!blockV.date) return;
     if (blockV.type==="window" && (!blockV.startTime || !blockV.endTime)) return;
-    const entry = { id:uid(), fieldId:blockFor, ...blockV,
-      startTime: normTime(blockV.startTime), endTime: normTime(blockV.endTime) };
-    await upBlocked([...blocked, entry]);
-    const bn = blockNotify([entry], games, practices, teams, users, fields);
+    if (blockV.repeat && (!blockV.repeatDays.length || !blockV.repeatUntil)) return;
+    const bDates = blockV.repeat
+      ? expandWeeklyDates(blockV.date, blockV.repeatUntil, blockV.repeatDays).slice(0, 60)
+      : [blockV.date];
+    const { repeat, repeatDays, repeatUntil, ...bv } = blockV;
+    const entries = bDates.map(d => ({ id:uid(), fieldId:blockFor, ...bv, date:d,
+      startTime: normTime(bv.startTime), endTime: normTime(bv.endTime) }));
+    await upBlocked([...blocked, ...entries]);
+    const bn = blockNotify(entries, games, practices, teams, users, fields);
     if (bn) setBlockAlert(bn);
     setBlockFor(null);
-    setBlockV({ date:"", type:"full", startTime:"", endTime:"", reason:"" });
+    setBlockV({ date:"", type:"full", startTime:"", endTime:"", reason:"", repeat:false, repeatDays:[], repeatUntil:"" });
   };
   const unblock = async (id) => await upBlocked(blocked.filter(b => b.id !== id));
   const setB = k => e => setBlockV(p => ({...p, [k]:e.target.value}));
@@ -1582,14 +1588,19 @@ function FieldsManager({ fields, blocked, games, practices = [], teams = [], use
   const handleBlockLoc = async () => {
     if (!blockV.date) return;
     if (blockV.type === "window" && (!blockV.startTime || !blockV.endTime)) return;
+    if (blockV.repeat && (!blockV.repeatDays.length || !blockV.repeatUntil)) return;
+    const bDates = blockV.repeat
+      ? expandWeeklyDates(blockV.date, blockV.repeatUntil, blockV.repeatDays).slice(0, 60)
+      : [blockV.date];
+    const { repeat, repeatDays, repeatUntil, ...bv } = blockV;
     const locFields = fields.filter(f => (f.location || "Other") === blockLoc);
-    const entries = locFields.map(f => ({ id: uid(), fieldId: f.id, ...blockV,
-      startTime: normTime(blockV.startTime), endTime: normTime(blockV.endTime) }));
+    const entries = locFields.flatMap(f => bDates.map(d => ({ id: uid(), fieldId: f.id, ...bv, date: d,
+      startTime: normTime(bv.startTime), endTime: normTime(bv.endTime) })));
     await upBlocked([...blocked, ...entries]);
     const bn = blockNotify(entries, games, practices, teams, users, fields, blockLoc);
     if (bn) setBlockAlert(bn);
     setBlockLoc(null);
-    setBlockV({ date:"", type:"full", startTime:"", endTime:"", reason:"" });
+    setBlockV({ date:"", type:"full", startTime:"", endTime:"", reason:"", repeat:false, repeatDays:[], repeatUntil:"" });
   };
 
   // group fields for the grid; headers injected as full-width grid items.
@@ -1907,10 +1918,38 @@ function FieldsManager({ fields, blocked, games, practices = [], teams = [], use
                 <FInput label="End"   type="text" value={blockV.endTime}   onChange={setB("endTime")}   placeholder="e.g. 8:00 PM" />
               </div>
             )}
+            <div>
+              <label style={{ display:"flex", alignItems:"center", gap:8, fontSize:13.5, fontWeight:600,
+                color:C.text, cursor:"pointer" }}>
+                <input type="checkbox" checked={blockV.repeat || false} onChange={e => setBlockV(p => ({ ...p,
+                  repeat: e.target.checked,
+                  repeatDays: e.target.checked && !(p.repeatDays || []).length && p.date
+                    ? [new Date(p.date + "T12:00:00").getDay()] : (p.repeatDays || []) }))} />
+                Repeats weekly
+              </label>
+              {blockV.repeat && (
+                <div style={{ marginTop:10, display:"flex", flexDirection:"column", gap:10 }}>
+                  <div style={{ display:"flex", gap:6 }}>
+                    {["Su","Mo","Tu","We","Th","Fr","Sa"].map((d, i) => (
+                      <button key={d} type="button" onClick={() => setBlockV(p => ({ ...p,
+                        repeatDays: (p.repeatDays || []).includes(i)
+                          ? p.repeatDays.filter(x => x !== i) : [...(p.repeatDays || []), i] }))}
+                        style={{ width:38, height:34, borderRadius:9, fontSize:12, fontWeight:700, cursor:"pointer",
+                          border:`1.5px solid ${(blockV.repeatDays || []).includes(i) ? C.red : C.border}`,
+                          background: (blockV.repeatDays || []).includes(i) ? C.red : C.white,
+                          color: (blockV.repeatDays || []).includes(i) ? C.white : C.sub }}>{d}</button>
+                    ))}
+                  </div>
+                  <FInput label="Repeat until" type="date" value={blockV.repeatUntil || ""}
+                    onChange={e => setBlockV(p => ({ ...p, repeatUntil: e.target.value }))} />
+                </div>
+              )}
+            </div>
             <FInput label="Reason" value={blockV.reason} onChange={setB("reason")} placeholder="e.g. Rain — grounds closed" />
             <div style={{ display:"flex", gap:10 }}>
               <Btn full onClick={handleBlockLoc}
-                disabled={!blockV.date || (blockV.type==="window" && (!blockV.startTime || !blockV.endTime))}>
+                disabled={!blockV.date || (blockV.type==="window" && (!blockV.startTime || !blockV.endTime))
+                  || (blockV.repeat && (!blockV.repeatDays.length || !blockV.repeatUntil))}>
                 Block location</Btn>
               <Btn outline onClick={() => setBlockLoc(null)}>Cancel</Btn>
             </div>
@@ -1945,6 +1984,33 @@ function FieldsManager({ fields, blocked, games, practices = [], teams = [], use
                   onChange={setB("endTime")} placeholder="e.g. 12:00 PM" />
               </div>
             )}
+            <div>
+              <label style={{ display:"flex", alignItems:"center", gap:8, fontSize:13.5, fontWeight:600,
+                color:C.text, cursor:"pointer" }}>
+                <input type="checkbox" checked={blockV.repeat || false} onChange={e => setBlockV(p => ({ ...p,
+                  repeat: e.target.checked,
+                  repeatDays: e.target.checked && !(p.repeatDays || []).length && p.date
+                    ? [new Date(p.date + "T12:00:00").getDay()] : (p.repeatDays || []) }))} />
+                Repeats weekly
+              </label>
+              {blockV.repeat && (
+                <div style={{ marginTop:10, display:"flex", flexDirection:"column", gap:10 }}>
+                  <div style={{ display:"flex", gap:6 }}>
+                    {["Su","Mo","Tu","We","Th","Fr","Sa"].map((d, i) => (
+                      <button key={d} type="button" onClick={() => setBlockV(p => ({ ...p,
+                        repeatDays: (p.repeatDays || []).includes(i)
+                          ? p.repeatDays.filter(x => x !== i) : [...(p.repeatDays || []), i] }))}
+                        style={{ width:38, height:34, borderRadius:9, fontSize:12, fontWeight:700, cursor:"pointer",
+                          border:`1.5px solid ${(blockV.repeatDays || []).includes(i) ? C.red : C.border}`,
+                          background: (blockV.repeatDays || []).includes(i) ? C.red : C.white,
+                          color: (blockV.repeatDays || []).includes(i) ? C.white : C.sub }}>{d}</button>
+                    ))}
+                  </div>
+                  <FInput label="Repeat until" type="date" value={blockV.repeatUntil || ""}
+                    onChange={e => setBlockV(p => ({ ...p, repeatUntil: e.target.value }))} />
+                </div>
+              )}
+            </div>
             <FInput label="Reason (optional)" type="text" value={blockV.reason}
               onChange={setB("reason")} placeholder="e.g. Travel team practice, Tournament, Maintenance" />
             <div style={{ padding:"10px 12px", background:"#FFF8F0", border:"1px solid #FED7AA",
