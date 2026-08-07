@@ -462,6 +462,18 @@ const mapPractice = {
 
 /* ─── SYNC HELPER ─────────────────────────────────────────── */
 // Diffs newArr vs oldArr → deletes removed rows, upserts new/changed rows.
+/* Supabase caps each query at 1000 rows; fetch in pages so large tables
+   (imported seasons, recurring blocks) always load completely. */
+async function fetchAll(table, cols = "*") {
+  const out = [], PAGE = 1000;
+  for (let from = 0; ; from += PAGE) {
+    const { data, error } = await sb.from(table).select(cols).range(from, from + PAGE - 1);
+    if (error) return { data: null, error };
+    out.push(...(data || []));
+    if (!data || data.length < PAGE) return { data: out, error: null };
+  }
+}
+
 async function syncTable(table, newArr, oldArr, mapper) {
   let ok = true;
   const oldById  = new Map((oldArr ?? []).map(x => [x.id, x]));
@@ -769,8 +781,11 @@ function computeFieldStatus({ fieldId, date, cap = 2, blocked = [], games = [], 
   const dayB = blocked.filter(b => b.fieldId === fieldId && b.date === date);
 
   // Full-day block → unavailable
-  if (dayB.some(b => b.type === "full" || !b.startTime))
-    return { state:"blocked", label:"Blocked", color:STATUS_COLORS.blocked, peak:0, cap, windows:[] };
+  if (dayB.some(b => b.type === "full" || !b.startTime)) {
+    const rb = dayB.find(b => (b.type === "full" || !b.startTime) && b.reason);
+    return { state:"blocked", label:"Blocked", color:STATUS_COLORS.blocked, peak:0, cap, windows:[],
+             reason: rb?.reason || "" };
+  }
 
   // Game books the whole field
   const gameBlock = dayB.find(b => b.eventType === "game" || b.eventType === "unavailable");
@@ -928,15 +943,15 @@ export default function App() {
           { data: rData, error: rErr },
           { data: liData, error: liErr },
         ] = await Promise.all([
-          sb.from("leagues").select("*"),
-          sb.from("users").select("id,name,role,email,invited_at"),
-          sb.from("teams").select("id,name,age_group,coach_name,coach_email,league_id,crossbar_code,invited_at"),
-          sb.from("fields").select("*"),
-          sb.from("games").select("*"),
-          sb.from("blocked").select("*"),
-          sb.from("practices").select("*"),
-          sb.from("field_requests").select("*"),
-          sb.from("field_lining").select("*"),
+          fetchAll("leagues"),
+          fetchAll("users", "id,name,role,email,invited_at"),
+          fetchAll("teams", "id,name,age_group,coach_name,coach_email,league_id,crossbar_code,invited_at"),
+          fetchAll("fields"),
+          fetchAll("games"),
+          fetchAll("blocked"),
+          fetchAll("practices"),
+          fetchAll("field_requests"),
+          fetchAll("field_lining"),
         ]);
 
         if (lErr) { setDbError(`Supabase error: ${lErr.message}`); setReady(true); return; }
@@ -1008,7 +1023,7 @@ export default function App() {
     const refetch = (name) => {
       clearTimeout(timers[name]);
       timers[name] = setTimeout(async () => {
-        const { data, error } = await sb.from(name).select("*");
+        const { data, error } = await fetchAll(name);
         if (!error && data) wired[name].set(data.map(wired[name].map.fromRow));
       }, 250);
     };
@@ -1567,9 +1582,9 @@ function FieldsManager({ fields, blocked, games, practices = [], teams = [], use
     });
   };
   const handleBlock = async () => {
-    if (!blockV.date) return;
-    if (blockV.type==="window" && (!blockV.startTime || !blockV.endTime)) return;
-    if (blockV.repeat && (!blockV.repeatDays.length || !blockV.repeatUntil)) return;
+    if (!blockV.date) { reportSaveError("Pick a date for the block."); return; }
+    if (blockV.type==="window" && (!blockV.startTime || !blockV.endTime)) { reportSaveError("Time-window blocks need a start and end time."); return; }
+    if (blockV.repeat && (!blockV.repeatDays.length || !blockV.repeatUntil)) { reportSaveError("Repeating blocks need at least one weekday and a \"repeat until\" date."); return; }
     const bDates = blockV.repeat
       ? expandWeeklyDates(blockV.date, blockV.repeatUntil, blockV.repeatDays).slice(0, 60)
       : [blockV.date];
@@ -1586,9 +1601,9 @@ function FieldsManager({ fields, blocked, games, practices = [], teams = [], use
   const setB = k => e => setBlockV(p => ({...p, [k]:e.target.value}));
 
   const handleBlockLoc = async () => {
-    if (!blockV.date) return;
-    if (blockV.type === "window" && (!blockV.startTime || !blockV.endTime)) return;
-    if (blockV.repeat && (!blockV.repeatDays.length || !blockV.repeatUntil)) return;
+    if (!blockV.date) { reportSaveError("Pick a date for the block."); return; }
+    if (blockV.type === "window" && (!blockV.startTime || !blockV.endTime)) { reportSaveError("Time-window blocks need a start and end time."); return; }
+    if (blockV.repeat && (!blockV.repeatDays.length || !blockV.repeatUntil)) { reportSaveError("Repeating blocks need at least one weekday and a \"repeat until\" date."); return; }
     const bDates = blockV.repeat
       ? expandWeeklyDates(blockV.date, blockV.repeatUntil, blockV.repeatDays).slice(0, 60)
       : [blockV.date];
@@ -1679,7 +1694,7 @@ function FieldsManager({ fields, blocked, games, practices = [], teams = [], use
 
     // Add a human time detail on top of the shared status
     let detail = "";
-    if (s.state === "blocked")      detail = "All day";
+    if (s.state === "blocked")      detail = s.reason ? `All day — ${s.reason}` : "All day";
     else if (s.state === "game")    detail = s.gameTime ? `Kickoff ${s.gameTime}` : "";
     else if (s.state === "open")    detail = "All day";
     else if (s.windows.length) {
@@ -2537,6 +2552,13 @@ function ScheduleViewer({ games, practices = [], blocked = [], fields = [], team
                             background:`${st.color}18`, color:st.color }}>
                             {st.label}
                           </span>
+                          {st.state === "blocked" && st.reason && (
+                            <span style={{ fontSize:11, color:C.muted, marginLeft:6, maxWidth:140,
+                              overflow:"hidden", textOverflow:"ellipsis", whiteSpace:"nowrap" }}
+                              title={st.reason}>
+                              {st.reason}
+                            </span>
+                          )}
                           {!viewAll && (blocked.some(b => b.fieldId === f.id && b.date === date && !b.eventType) ? (
                             <button onClick={() => setConfirm({
                                 title: "Remove block",
@@ -3591,7 +3613,9 @@ function FieldCalendarView({ fields, blocked, games, practices = [] }) {
           const hasGame    = fGames.length > 0 || gameBlocks.length > 0;
 
           let borderCol, statusLabel;
-          if (isFullDay)                { borderCol=C.danger;    statusLabel="Blocked all day"; }
+          if (isFullDay)                { borderCol=C.danger;
+            const rb = fBlocks.find(b => (b.type==="full" || !b.startTime) && b.reason);
+            statusLabel = rb?.reason ? `Blocked — ${rb.reason}` : "Blocked all day"; }
           else if (hasGame)             { borderCol=C.warn;      statusLabel="Game scheduled"; }
           else if (fWindows.length)     { borderCol=C.warn;      statusLabel=`${fWindows.length} time block${fWindows.length>1?"s":""}`; }
           else if (pracSlotsUsed >= cap && cap > 0) { borderCol=C.warn; statusLabel=`Full (${pracSlotsUsed}/${cap} slots)`; }
