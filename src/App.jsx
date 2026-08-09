@@ -2248,15 +2248,18 @@ function ScheduleViewer({ games, practices = [], blocked = [], fields = [], team
   };
   const dispGames     = viewAll ? scanGames     : games;
   const dispPractices = viewAll ? scanPractices : practices;
+  const [teamFilter, setTeamFilter] = useState("");
+  const fGames     = teamFilter ? dispGames.filter(g => g.homeTeamId === teamFilter || g.awayTeamId === teamFilter) : dispGames;
+  const fPractices = teamFilter ? dispPractices.filter(p => p.teamId === teamFilter) : dispPractices;
   const lgName = (id) => leagues.find(l => l.id === id)?.name || "";
 
   // ── Normalise all sources into one array ─────────────────
   const importedBlocked = blocked.filter(b => b.eventType === "game" || b.eventType === "practice");
 
   const allEvents = [
-    ...dispGames.map(g => ({ ...g, _type:"game", _source:"app" })),
-    ...dispPractices.map(p => ({ ...p, _type:"practice", _source:"app", status:"confirmed" })),
-    ...importedBlocked.map(b => ({
+    ...fGames.map(g => ({ ...g, _type:"game", _source:"app" })),
+    ...fPractices.map(p => ({ ...p, _type:"practice", _source:"app", status:"confirmed" })),
+    ...(teamFilter ? [] : importedBlocked).map(b => ({
       id: b.id, _type: b.eventType, _source:"imported",
       date: b.date, time: b.startTime, endTime: b.endTime,
       fieldId: b.fieldId, fieldName: b.fieldName || fields.find(f => f.id === b.fieldId)?.name || "",
@@ -2754,9 +2757,18 @@ function ScheduleViewer({ games, practices = [], blocked = [], fields = [], team
     <div>
       <PageHeader
         title="Schedule"
-        subtitle={`${dispGames.length} game${dispGames.length!==1?"s":""} · ${dispPractices.length} practice${dispPractices.length!==1?"s":""} · ${importedBlocked.length} imported${viewAll ? " · all leagues (read-only — switch to a league to edit)" : ""}`}
+        subtitle={`${fGames.length} game${fGames.length!==1?"s":""} · ${fPractices.length} practice${fPractices.length!==1?"s":""}${teamFilter ? "" : ` · ${importedBlocked.length} imported`}${viewAll ? " · all leagues (read-only — switch to a league to edit)" : ""}`}
         action={
           <div style={{ display:"flex", gap:8 }}>
+            <select value={teamFilter} onChange={e => setTeamFilter(e.target.value)}
+              style={{ padding:"8px 10px", borderRadius:9, border:`1px solid ${teamFilter ? C.red : C.border}`,
+                fontSize:13, fontFamily:"var(--font-body)", fontWeight:600, background:C.white,
+                color: teamFilter ? C.red : C.sub, maxWidth:180 }}>
+              <option value="">All teams</option>
+              {(viewAll ? (allTeams || teams) : teams).slice()
+                .sort((a, b) => a.name.localeCompare(b.name))
+                .map(tm => <option key={tm.id} value={tm.id}>{tm.name}</option>)}
+            </select>
             {(allGames || allPractices) && (
               <div style={{ display:"flex", background:C.bg, borderRadius:9, padding:3, border:`1px solid ${C.border}` }}>
                 {[[false, activeLeague?.name || "This league"],[true, "All leagues"]].map(([v,l]) => (
@@ -3911,9 +3923,9 @@ function PracticesCoach({ user, team, practices, allPractices, fields, blocked, 
   const decided  = myRequests.filter(r => r.status !== "pending");
 
   const handleSubmit = async (reqIn) => {
-    const { repeat, ...req } = reqIn;
-    const dates = (repeat && repeat.days?.length && repeat.until)
-      ? expandWeeklyDates(req.date, repeat.until, repeat.days).slice(0, 30)   // sanity cap
+    const { repeat, repeatDays, repeatUntil, ...req } = reqIn;
+    const dates = (repeat && repeatDays?.length && repeatUntil)
+      ? expandWeeklyDates(req.date, repeatUntil, repeatDays).slice(0, 30)   // sanity cap
       : [req.date];
     if (!dates.length) { reportSaveError("No dates match that repeat pattern."); return; }
     const stamp = new Date().toISOString();
