@@ -2771,8 +2771,8 @@ function ScheduleViewer({ games, practices = [], blocked = [], fields = [], team
             )}
             {!viewAll && (
             <div style={{ display:"flex", gap:8 }}>
-              <Btn onClick={() => setGameModal({})}>＋ Add Game</Btn>
-              <Btn outline onClick={() => setPracticeModal({})}>＋ Add Practice</Btn>
+              <Btn onClick={() => setGameModal({ date: selDate })}>＋ Add Game</Btn>
+              <Btn outline onClick={() => setPracticeModal({ date: selDate })}>＋ Add Practice</Btn>
             </div>
             )}
             <Btn onClick={exportCSV} outline>Export CSV</Btn>
