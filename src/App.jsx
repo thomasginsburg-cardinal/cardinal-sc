@@ -2219,6 +2219,21 @@ function ScheduleViewer({ games, practices = [], blocked = [], fields = [], team
   const [practiceModal, setPracticeModal] = useState(null);
   const [viewAll, setViewAll] = useState(false);   // whole-club field schedule (read-only)
   const [quickBlock, setQuickBlock] = useState(null);   // fieldId being blocked from the day view
+  const [moveTarget, setMoveTarget] = useState(null);   // event being moved to another field
+  const [moveField,  setMoveField]  = useState("");
+  const moveClash = (fid) => !moveTarget ? [] : findFieldConflicts(
+    { fieldId: fid, date: moveTarget.date, time: moveTarget.time, endTime: moveTarget.endTime,
+      excludeGameId: moveTarget.id },
+    scanGames, scanPractices, blocked, moveTarget._type === "game" ? 90 : 60);
+  const doMove = async () => {
+    const f = fields.find(ff => ff.id === moveField);
+    if (!f || !moveTarget) return;
+    const { _type, _source, ...ev } = moveTarget;
+    const updated = { ...ev, fieldId: f.id, fieldName: f.name };
+    setMoveTarget(null); setMoveField("");
+    if (_type === "game") await saveGame(updated);
+    else await savePractice(updated);
+  };
   const [qbV, setQbV] = useState({ type:"full", startTime:"", endTime:"", reason:"" });
   const saveQuickBlock = async () => {
     if (qbV.type === "window" && (!qbV.startTime || !qbV.endTime)) return;
@@ -2324,6 +2339,29 @@ function ScheduleViewer({ games, practices = [], blocked = [], fields = [], team
         if (pRec.length) setNotify({ kind:"cancel", game:{ ...x, _practice:true }, changes:[], recipients:pRec });
         return;
       },
+      ...(() => {
+        if (isImp || isGame) return {};
+        const series = futureSeriesMatches(x, practices);
+        const extra = series.length - 1;
+        if (extra <= 0) return {};
+        return {
+          message: `This session repeats — ${extra} more matching session${extra>1?"s":""} after this date. Remove just this one, or this and all future ones?`,
+          altLabel: `This + ${extra} future`,
+          onAlt: async () => {
+            const ids = new Set(series.map(s => s.id));
+            await upPractices(practices.filter(p => !ids.has(p.id)));
+            const pRec = practiceRecipients(x, teams, users);
+            if (pRec.length) {
+              const { subject, html } = buildSeriesCancelEmail(x, series, x.fieldName);
+              setNotify({ kind:"cancel", game:{ ...x, _practice:true }, changes:[], recipients:pRec,
+                custom:{ title:"Notify about cancelled series",
+                  headline:`${x.teamName || "Team"} — ${series.length} sessions cancelled`,
+                  subline:`${x.time}${x.endTime?`–${x.endTime}`:""} · ${x.fieldName || ""} · through ${series[series.length-1].date}`,
+                  email:{ subject, html } } });
+            }
+          },
+        };
+      })(),
     });
   };
 
@@ -2502,6 +2540,15 @@ function ScheduleViewer({ games, practices = [], blocked = [], fields = [], team
                         </div>
                       </div>
                       {viewAll && x.leagueId && <span className="csc-tag" style={{ fontSize:10, marginLeft:8, flexShrink:0 }}>{lgName(x.leagueId)}</span>}
+                      {!viewAll && x._source !== "imported" && (
+                        <button onClick={() => { setMoveTarget(x); setMoveField(""); }}
+                          title="Move to another field"
+                          style={{ border:`1.5px solid ${C.border}`, background:C.white, color:C.red,
+                            borderRadius:7, padding:"2px 9px", fontSize:11, fontWeight:700,
+                            cursor:"pointer", marginLeft:8, flexShrink:0 }}>
+                          Move
+                        </button>
+                      )}
                       {!viewAll && <button onClick={() => removeEvent(x)}
                         style={{ background:"none", border:"none", cursor:"pointer",
                           color:C.muted, fontSize:14, marginLeft:8, flexShrink:0 }}>✕</button>}
@@ -2854,6 +2901,59 @@ function ScheduleViewer({ games, practices = [], blocked = [], fields = [], team
         <Modal title="Add Practice" onClose={() => setPracticeModal(null)}>
           <PracticeForm initial={practiceModal} teams={teams} fields={fields} blocked={blocked}
             games={scanGames} allPractices={scanPractices} onSave={savePractice} onClose={() => setPracticeModal(null)} />
+        </Modal>
+      )}
+
+      {moveTarget && (
+        <Modal title={`Move — ${moveTarget._type === "game"
+            ? `${moveTarget.homeTeamName || "Game"} vs ${moveTarget.awayTeamName || ""}`
+            : `${moveTarget.teamName || "Team"} practice`}`}
+          onClose={() => setMoveTarget(null)}>
+          <div style={{ display:"flex", flexDirection:"column", gap:14 }}>
+            <div style={{ fontSize:13, color:C.sub }}>
+              {fmtDate(moveTarget.date)}{moveTarget.time ? ` · ${fmtTime(moveTarget.time)}` : ""}
+              {moveTarget.endTime ? `–${fmtTime(moveTarget.endTime)}` : ""} · currently {moveTarget.fieldName || "—"}
+            </div>
+            <div>
+              <Label>NEW FIELD</Label>
+              <div style={{ display:"flex", flexDirection:"column", gap:6, marginTop:8,
+                maxHeight:300, overflowY:"auto" }}>
+                {fields.map(f => {
+                  const current = f.id === moveTarget.fieldId;
+                  const clash = current ? [] : moveClash(f.id);
+                  const isBlocked = clash.some(c => c.startsWith("blocked"));
+                  const sel = moveField === f.id;
+                  return (
+                    <button key={f.id} disabled={current} onClick={() => setMoveField(f.id)}
+                      style={{ textAlign:"left", padding:"9px 12px", borderRadius:9, cursor: current ? "default" : "pointer",
+                        border:`1.5px solid ${sel ? C.red : C.border}`,
+                        background: sel ? "#FDF0F4" : C.white, opacity: current ? 0.45 : 1 }}>
+                      <div style={{ display:"flex", alignItems:"center", gap:8 }}>
+                        <span style={{ fontWeight:700, fontSize:13.5, color:C.text }}>{f.name}</span>
+                        <span style={{ fontSize:11, color:C.muted }}>{f.location}</span>
+                        <span style={{ marginLeft:"auto", fontSize:11.5, fontWeight:700,
+                          color: current ? C.muted : isBlocked ? C.danger : clash.length ? "#92400E" : "#166534" }}>
+                          {current ? "current" : isBlocked ? "Blocked" : clash.length ? clash[0] : "Open"}
+                        </span>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+            {moveField && moveClash(moveField).length > 0 && (
+              <div style={{ padding:"8px 12px", background:"#FFF8E6", border:"1px solid #F5C97B",
+                borderRadius:8, fontSize:12, color:"#92400E" }}>
+                Heads up — that field isn't clear at this time. Moving anyway is allowed; the
+                conflict panel above shows what's there.
+              </div>
+            )}
+            <div style={{ display:"flex", gap:10 }}>
+              <Btn full onClick={doMove} disabled={!moveField}>
+                Move {moveTarget._type === "game" ? "game" : "practice"}</Btn>
+              <Btn outline onClick={() => setMoveTarget(null)}>Cancel</Btn>
+            </div>
+          </div>
         </Modal>
       )}
 
@@ -3863,17 +3963,30 @@ function PracticesCoach({ user, team, practices, allPractices, fields, blocked, 
   };
 
   const delPractice = (p) => {
+    const series = futureSeriesMatches(p, allPractices);
+    const extra = series.length - 1;
     setConfirm({
       title: "Delete Practice",
       detail: p.fieldName || "Practice",
       sub: `${fmtDate(p.date)}${p.time?` · ${fmtTime(p.time)}`:""}`,
-      message: "This removes the confirmed practice and notifies your scheduler. This can't be undone.",
-      confirmLabel: "Yes, delete practice",
+      message: extra > 0
+        ? `This session repeats — ${extra} more matching session${extra>1?"s":""} after this date. Delete just this one, or this and all future ones? Your scheduler is notified either way.`
+        : "This removes the confirmed practice and notifies your scheduler. This can't be undone.",
+      confirmLabel: "Just this session",
       onConfirm: async () => {
         await upPractices(allPractices.filter(x => x.id !== p.id));
         const { subject, html } = buildAlertEmail("cancel", { ...p, _practice: true });
         sendEmail({ to: SCHED_EMAIL, subject, html });
       },
+      ...(extra > 0 ? {
+        altLabel: `This + ${extra} future`,
+        onAlt: async () => {
+          const ids = new Set(series.map(x => x.id));
+          await upPractices(allPractices.filter(x => !ids.has(x.id)));
+          const { subject, html } = buildSeriesCancelEmail(p, series, p.fieldName);
+          sendEmail({ to: SCHED_EMAIL, subject, html });
+        },
+      } : {}),
     });
   };
 
@@ -3999,6 +4112,27 @@ function expandWeeklyDates(start, until, days) {   // days: 0=Sun … 6=Sat
     d.setDate(d.getDate() + 1);
   }
   return out;
+}
+/* Future sessions matching this practice's pattern: same team, field, time,
+   and weekday, on this date or later. Includes the practice itself. */
+function futureSeriesMatches(p, practices = []) {
+  const wd = new Date(p.date + "T12:00:00").getDay();
+  return practices.filter(x =>
+    x.teamId === p.teamId && x.fieldId === p.fieldId && x.time === p.time &&
+    x.date >= p.date && new Date(x.date + "T12:00:00").getDay() === wd
+  ).sort((a, b) => a.date.localeCompare(b.date));
+}
+function buildSeriesCancelEmail(base, rows, fieldName) {
+  const range = `${base.time}${base.endTime ? `–${base.endTime}` : ""}`;
+  const subject = `Practices cancelled: ${base.teamName} — ${rows.length} session${rows.length>1?"s":""}`;
+  const list = rows.map(r => `<tr><td style="padding:4px 12px 4px 0;font-size:13px;color:#938C90;white-space:nowrap">${r.date}</td>
+    <td style="padding:4px 0;font-size:13px;color:#231F20">${range}</td></tr>`).join("");
+  const html = cscEmailBrand("Practices cancelled", `
+    <div style="font-size:19px;font-weight:bold;color:#231F20;margin-bottom:6px">${base.teamName}</div>
+    <p style="margin:0 0 14px;color:#231F20;font-size:14px">${range} &middot; ${fieldName || base.fieldName || ""}</p>
+    <p style="margin:0 0 8px;color:#938C90;font-size:12px;font-weight:bold;letter-spacing:1px">CANCELLED SESSIONS</p>
+    <table cellpadding="0" cellspacing="0" style="width:100%">${list}</table>`);
+  return { subject, html };
 }
 function buildSeriesEmail(base, rows, skipped, fieldName, shared = []) {
   const range = `${base.time}${base.endTime ? `–${base.endTime}` : ""}`;
@@ -6200,6 +6334,17 @@ function ConfirmModal({ confirm, onClose }) {
             cursor:working ? "not-allowed" : "pointer", opacity:working ? 0.6 : 1 }}>
             {working ? "Working…" : (confirm.confirmLabel || "Yes, remove")}
           </button>
+          {confirm.altLabel && (
+            <button onClick={async () => { setWorking(true);
+                try { await confirm.onAlt?.(); } finally { setWorking(false); onClose(); } }}
+              disabled={working} style={{
+                flex:1, padding:"10px", background:C.white, color:C.danger,
+                border:`1.5px solid ${C.danger}`, borderRadius:8, fontSize:14, fontWeight:700,
+                fontFamily:"var(--font-body)", cursor:working ? "not-allowed" : "pointer",
+                opacity:working ? 0.6 : 1 }}>
+              {confirm.altLabel}
+            </button>
+          )}
           <Btn onClick={() => onClose()} outline disabled={working}>Cancel</Btn>
         </div>
       </div>
