@@ -5977,15 +5977,17 @@ function SchedulerRequests({ requests, fields, games, practices, blocked = [], a
     .sort((a,b) => (a.createdAt || "").localeCompare(b.createdAt || ""));
 
   const handleDecision = async ({ req, decision, note, altFieldId, altFieldName, altDate, altStart, altEnd }) => {
+    const isAlt = decision === "denied" &&
+      (altFieldId || altDate !== req.date || altStart !== req.startTime || altEnd !== req.endTime);
     const updated = requests.map(r => r.id!==req.id ? r : {
       ...r,
       status:        decision,
       schedulerNote: note||"",
-      altFieldId:    altFieldId||"",
-      altFieldName:  altFieldName||"",
-      altDate:       altDate||"",
-      altStartTime:  altStart||"",
-      altEndTime:    altEnd||"",
+      altFieldId:    isAlt ? (altFieldId||"")   : "",
+      altFieldName:  isAlt ? (altFieldName||"") : "",
+      altDate:       isAlt ? (altDate||"")      : "",
+      altStartTime:  isAlt ? (altStart||"")     : "",
+      altEndTime:    isAlt ? (altEnd||"")       : "",
     });
     // If approving: re-check the slot FIRST (it may have been booked since the
     // coach submitted). Conflicts abort before anything is written, so the
@@ -6020,7 +6022,6 @@ function SchedulerRequests({ requests, fields, games, practices, blocked = [], a
 
     // Email coach
     if (req.coachEmail) {
-      const isAlt = decision==="denied" && (altFieldId||altDate);
       await sendEmail({
         to: req.coachEmail,
         subject: decision==="approved"
@@ -6163,9 +6164,9 @@ function ReviewModal({ req, fields, games = [], practices = [], blocked = [], on
   const [decision, setDecision] = useState(reqBad ? "denied" : "approved");
   const [note,     setNote]     = useState("");
   const [altField, setAltField] = useState("");
-  const [altDate,  setAltDate]  = useState("");
-  const [altStart, setAltStart] = useState("");
-  const [altEnd,   setAltEnd]   = useState("");
+  const [altDate,  setAltDate]  = useState(req.date || "");
+  const [altStart, setAltStart] = useState(req.startTime || "");
+  const [altEnd,   setAltEnd]   = useState(req.endTime || "");
 
   const altFieldObj = fields.find(f => f.id === altField);
   const altStatus = (fid) => {
