@@ -6143,15 +6143,24 @@ function SchedulerRequests({ requests, fields, games, practices, blocked = [], a
 
       {modal && (
         <Modal title="Review Practice Request" onClose={() => setModal(null)}>
-          <ReviewModal req={modal} fields={fields} onDecide={handleDecision} onClose={() => setModal(null)} />
+          <ReviewModal req={modal} fields={fields}
+            games={allGames || games} practices={allPractices || practices} blocked={blocked}
+            onDecide={handleDecision} onClose={() => setModal(null)} />
         </Modal>
       )}
     </div>
   );
 }
 
-function ReviewModal({ req, fields, onDecide, onClose }) {
-  const [decision, setDecision] = useState("approved");
+function ReviewModal({ req, fields, games = [], practices = [], blocked = [], onDecide, onClose }) {
+  // Verdict for the requested slot, computed once at open
+  const reqWin  = { fieldId: req.fieldId, date: req.date, time: req.startTime, endTime: req.endTime };
+  const reqHard = findFieldConflicts(reqWin, games, [], blocked, 60);
+  const reqCap  = fields.find(f => f.id === req.fieldId)?.practiceCapacity ?? 2;
+  const reqShare = overlappingPractices(reqWin, practices, 60);
+  const reqBad  = reqHard.length > 0 || reqShare.length >= reqCap;
+  // A request that can't be approved shouldn't default to Approve
+  const [decision, setDecision] = useState(reqBad ? "denied" : "approved");
   const [note,     setNote]     = useState("");
   const [altField, setAltField] = useState("");
   const [altDate,  setAltDate]  = useState("");
@@ -6159,6 +6168,18 @@ function ReviewModal({ req, fields, onDecide, onClose }) {
   const [altEnd,   setAltEnd]   = useState("");
 
   const altFieldObj = fields.find(f => f.id === altField);
+  const altStatus = (fid) => {
+    const w = { fieldId: fid, date: altDate || req.date,
+                time: altStart || req.startTime, endTime: altEnd || req.endTime };
+    const hardC = findFieldConflicts(w, games, [], blocked, 60);
+    if (hardC.some(c => c.startsWith("blocked"))) return { s:"blocked", txt:" — Blocked" };
+    if (hardC.length) return { s:"busy", txt:" — Booked" };
+    const capF = fields.find(f => f.id === fid)?.practiceCapacity ?? 2;
+    const n = overlappingPractices(w, practices, 60).length;
+    if (n >= capF) return { s:"full", txt:" — Full" };
+    if (n > 0) return { s:"share", txt:` — Sharing (${n}/${capF})` };
+    return { s:"open", txt:" — Open" };
+  };
 
   return (
     <div style={{ display:"flex", flexDirection:"column", gap:16 }}>
@@ -6175,6 +6196,24 @@ function ReviewModal({ req, fields, onDecide, onClose }) {
 
       {/* Decision */}
       <div>
+        {reqHard.length > 0 && (
+          <div style={{ padding:"9px 12px", background:"#FEE2E2", border:"1px solid #FCA5A5",
+            borderRadius:8, fontSize:12.5, fontWeight:700, color:C.danger }}>
+            ⚠ Can't be approved — {reqHard[0]}{reqHard.length > 1 ? ` (+${reqHard.length-1} more)` : ""}
+          </div>
+        )}
+        {reqHard.length === 0 && reqShare.length >= reqCap && (
+          <div style={{ padding:"9px 12px", background:"#FEE2E2", border:"1px solid #FCA5A5",
+            borderRadius:8, fontSize:12.5, fontWeight:700, color:C.danger }}>
+            ⚠ Field at practice capacity ({reqShare.length}/{reqCap})
+          </div>
+        )}
+        {reqHard.length === 0 && reqShare.length > 0 && reqShare.length < reqCap && (
+          <div style={{ padding:"9px 12px", background:"#FFF8E6", border:"1px solid #F5C97B",
+            borderRadius:8, fontSize:12.5, fontWeight:700, color:"#92400E" }}>
+            ◐ Approving shares the field ({reqShare.length + 1}/{reqCap}) with {reqShare[0].teamName || "another team"}
+          </div>
+        )}
         <Label>DECISION</Label>
         <div style={{ display:"flex", gap:8, marginTop:8 }}>
           {[["approved","Approve"],["denied","Deny"]].map(([v,l]) => (
@@ -6207,9 +6246,15 @@ function ReviewModal({ req, fields, onDecide, onClose }) {
                 borderRadius:8, fontSize:13, marginTop:6, outline:"none",
                 fontFamily:"var(--font-body)", background:C.white }}>
                 <option value="">— Same field, different time —</option>
-                {fields.filter(f=>f.id!==req.fieldId).map(f => (
-                  <option key={f.id} value={f.id}>{f.name} · {f.location}</option>
-                ))}
+                {fields.filter(f=>f.id!==req.fieldId).map(f => {
+                  const st = altStatus(f.id);
+                  return (
+                    <option key={f.id} value={f.id}
+                      disabled={st.s === "blocked" || st.s === "busy" || st.s === "full"}>
+                      {f.name} · {f.location}{st.txt}
+                    </option>
+                  );
+                })}
               </select>
             </div>
             <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr 1fr", gap:8 }}>
