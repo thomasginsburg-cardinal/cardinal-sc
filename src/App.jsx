@@ -3230,9 +3230,10 @@ function ScheduleGenerator({ teams, fields, games, practices = [], blocked = [],
   const groupTeams = teams.filter(t => t.ageGroup === ageGroup);
   const format     = fmtMap[ageGroup] || ageGroup;
   const isFutsalLg = activeLeague?.sport === "futsal";
-  const formatFields = isFutsalLg
+  const formatFields = (isFutsalLg
     ? fields.filter(f => f.types?.includes("gym") || f.isGym)
-    : fields.filter(f => f.types.includes(format));
+    : fields.filter(f => f.types.includes(format)))
+    .slice().sort((a, b) => (a.location || "").localeCompare(b.location || "") || a.name.localeCompare(b.name));
   // Manual field selection: exclusion set, so default is "all compatible fields on"
   // and stale ids from other formats are harmlessly ignored.
   const [exclFields, setExclFields] = useState(() => new Set());
