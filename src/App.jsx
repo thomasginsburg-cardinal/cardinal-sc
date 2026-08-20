@@ -321,7 +321,7 @@ function cscEmailBrand(head, inner) {
   </div>`;
 }
 
-function buildAlertEmail(kind, game, changes = []) {
+function buildAlertEmail(kind, game, changes = [], note = "") {
   // Optional hosted logo: upload crest.png to your site's /public folder and
   // set this to its full URL (e.g. "https://your-app.vercel.app/crest.png").
   // Left empty, emails use the text-branded header (renders everywhere).
@@ -339,6 +339,8 @@ function buildAlertEmail(kind, game, changes = []) {
     <tr><td style="padding:6px 0;font-size:13px;color:#938C90;width:88px">${label}</td>
         <td style="padding:6px 0;font-size:14px;color:#231F20;font-weight:600">${value}</td></tr>`;
 
+  const noteHtml = note ? `<p style="margin:12px 0 0;padding:10px 12px;background:#FDF0F4;border-radius:8;
+      font-size:13.5px;color:#231F20;line-height:1.5"><strong>Note from the club:</strong> ${note}</p>` : "";
   let middle = "";
   if (kind === "cancel") {
     middle = `<p style="margin:0 0 14px;font-size:15px;color:#231F20">
@@ -366,7 +368,7 @@ function buildAlertEmail(kind, game, changes = []) {
 
   const html = cscEmailBrand(head,
     `<div style="font-size:19px;font-weight:bold;color:#231F20;margin-bottom:16px">${vs}${game.ageGroup && !game._practice ? ` &middot; ${game.ageGroup}` : ""}</div>
-    ${middle}`);
+    ${middle}${noteHtml}`);
 
   return { subject: `${head}: ${vs}${game.date ? ` (${game.date})` : ""}`, html };
 }
@@ -2121,7 +2123,8 @@ function NotifyModal({ kind, game = {}, changes = [], recipients = [], custom, o
   const [fail, setFail]       = useState(false);
   const [prog, setProg]       = useState(null);
   const [sentSet]             = useState(() => new Set());   // survives Retry
-  const { subject, html }     = custom?.email || (custom?.perRecipient ? { subject:"", html:"" } : buildAlertEmail(kind, game, changes));
+  const [note, setNote]       = useState("");
+  const { subject, html }     = custom?.email || (custom?.perRecipient ? { subject:"", html:"" } : buildAlertEmail(kind, game, changes, note));
   const vs    = custom?.headline || (game._practice ? `${game.teamName || "Team"} — Practice`
               : `${game.homeTeamName || "TBD"} vs ${game.awayTeamName || "TBD"}`);
   const sub   = custom?.subline || `${game.date || "TBD"}${game.time ? ` · ${game.time}` : ""} · ${game.fieldName || "TBD"}`;
@@ -2130,6 +2133,7 @@ function NotifyModal({ kind, game = {}, changes = [], recipients = [], custom, o
 
   const send = async () => {
     setSending(true); setFail(false);
+    // note is folded into subject/html via the live rebuild above
     if (custom?.perRecipient) {
       let anyFail = false;
       for (let i = 0; i < reachable.length; i++) {
@@ -2190,6 +2194,16 @@ function NotifyModal({ kind, game = {}, changes = [], recipients = [], custom, o
       {fail && <div style={{ color:C.red, fontSize:13, marginBottom:10 }}>
         The email didn't go through. You can retry, or skip and contact people directly.</div>}
       <div style={{ display:"flex", gap:10 }}>
+      {!custom && (
+        <div style={{ marginBottom:14 }}>
+          <Label>ADD A NOTE (OPTIONAL — INCLUDED IN THE EMAIL)</Label>
+          <input value={note} onChange={e => setNote(e.target.value)}
+            placeholder="e.g. Moved for the Opening Day event at Shore"
+            style={{ width:"100%", padding:"9px 12px", borderRadius:9, marginTop:6,
+              border:`1px solid ${C.border}`, fontSize:13.5, fontFamily:"var(--font-body)",
+              outline:"none", boxSizing:"border-box" }} />
+        </div>
+      )}
         <Btn onClick={send} full disabled={sending || sent || reachable.length === 0}>
           {sent ? "Sent ✓" : sending ? (prog ? `Sending ${prog}…` : "Sending…") : fail ? "Retry failed sends" : `Send notification`}
         </Btn>
