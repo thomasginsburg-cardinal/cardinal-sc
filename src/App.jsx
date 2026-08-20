@@ -3220,6 +3220,8 @@ function ScheduleGenerator({ teams, fields, games, practices = [], blocked = [],
   const [gamesPerTeam,  setGamesPerTeam]  = useState(8);
   const [days,          setDays]          = useState([6]);
   const [slots,      setSlots]      = useState(["9:00 AM","10:30 AM","12:00 PM"]);
+  const [skipDates,  setSkipDates]  = useState([]);   // league-scoped: this run only, no blocks involved
+  const [newSkip,    setNewSkip]    = useState("");
   const [newSlot,    setNewSlot]    = useState("");
   const [preview,    setPreview]    = useState(null);
   const [err,        setErr]        = useState("");
@@ -3227,6 +3229,18 @@ function ScheduleGenerator({ teams, fields, games, practices = [], blocked = [],
 
   const groupTeams = teams.filter(t => t.ageGroup === ageGroup);
   const format     = fmtMap[ageGroup] || ageGroup;
+  const isFutsalLg = activeLeague?.sport === "futsal";
+  const formatFields = isFutsalLg
+    ? fields.filter(f => f.types?.includes("gym") || f.isGym)
+    : fields.filter(f => f.types.includes(format));
+  // Manual field selection: exclusion set, so default is "all compatible fields on"
+  // and stale ids from other formats are harmlessly ignored.
+  const [exclFields, setExclFields] = useState(() => new Set());
+  const toggleField = (id) => setExclFields(prev => {
+    const nx = new Set(prev);
+    nx.has(id) ? nx.delete(id) : nx.add(id);
+    return nx;
+  });
 
   const generate = () => {
     setErr(""); setSaved(false); setConflictAck(false);
@@ -3236,14 +3250,15 @@ function ScheduleGenerator({ teams, fields, games, practices = [], blocked = [],
     if (!days.length)             { setErr("Select at least one game day."); return; }
     if (!slots.length)            { setErr("Add at least one time slot."); return; }
 
-    const isFutsal     = activeLeague?.sport === "futsal";
-    const compatFields = isFutsal
-      ? fields.filter(f => f.types?.includes("gym") || f.isGym)
-      : fields.filter(f => f.types.includes(format));
-    if (!compatFields.length) {
-      setErr(isFutsal
+    if (!formatFields.length) {
+      setErr(isFutsalLg
         ? `No gyms configured. Add gym venues in the Fields tab first.`
         : `No fields support ${format} for ${ageGroup}. Add compatible fields first.`);
+      return;
+    }
+    const compatFields = formatFields.filter(f => !exclFields.has(f.id));
+    if (!compatFields.length) {
+      setErr("All compatible fields are turned off below — turn at least one back on.");
       return;
     }
 
@@ -3260,8 +3275,16 @@ function ScheduleGenerator({ teams, fields, games, practices = [], blocked = [],
       if (!baseRounds.length) break;
     }
 
-    const allDates = gameDates(startDate, endDate, days);
-    if (!allDates.length) { setErr("No valid game dates in selected range for chosen day(s)."); return; }
+    const allDatesRaw = gameDates(startDate, endDate, days);
+    const skipSet   = new Set(skipDates);
+    const allDates  = allDatesRaw.filter(d => !skipSet.has(d));
+    const userSkipped = allDatesRaw.length - allDates.length;
+    if (!allDates.length) {
+      setErr(allDatesRaw.length
+        ? "Every game date in the range is in your skip list — remove some skip dates."
+        : "No valid game dates in selected range for chosen day(s).");
+      return;
+    }
 
     // ── Block/booking avoidance ──────────────────────────────
     // For each date, find every OPEN (slot, field) combo, scanning blocks and
@@ -3303,6 +3326,8 @@ function ScheduleGenerator({ teams, fields, games, practices = [], blocked = [],
     setPreview(newGames);
 
     const notes = [];
+    if (userSkipped)
+      notes.push(`excluded ${userSkipped} skip date${userSkipped > 1 ? "s" : ""} for this league (${skipDates.filter(d => allDatesRaw.includes(d)).join(", ")})`);
     if (skippedDates.length)
       notes.push(`skipped ${skippedDates.length} fully blocked/booked date${skippedDates.length>1?"s":""} (${skippedDates.join(", ")})`);
     if (usable.length < gamesPerTeam)
@@ -3403,6 +3428,51 @@ function ScheduleGenerator({ teams, fields, games, practices = [], blocked = [],
           </div>
 
           <div style={{ marginTop:16 }}>
+            <SectionLabel>SKIP DATES (THIS LEAGUE ONLY — NO GAMES ON THESE DAYS)</SectionLabel>
+            <div style={{ marginBottom:16 }}>
+              <div style={{ display:"flex", gap:8, alignItems:"center" }}>
+                <input type="date" value={newSkip} onChange={e => setNewSkip(e.target.value)}
+                  style={{ padding:"8px 10px", borderRadius:9, border:`1px solid ${C.border}`,
+                    fontSize:13, fontFamily:"var(--font-body)" }} />
+                <Btn outline onClick={() => {
+                  if (newSkip && !skipDates.includes(newSkip)) setSkipDates(p => [...p, newSkip].sort());
+                  setNewSkip("");
+                }}>Add</Btn>
+              </div>
+              {skipDates.length > 0 && (
+                <div style={{ display:"flex", flexWrap:"wrap", gap:6, marginTop:8 }}>
+                  {skipDates.map(d => (
+                    <span key={d} style={{ display:"inline-flex", alignItems:"center", gap:6,
+                      padding:"5px 10px", borderRadius:8, fontSize:12, fontWeight:700,
+                      background:"#FDF0F4", color:C.red, border:`1px solid ${C.red}` }}>
+                      {d}
+                      <button onClick={() => setSkipDates(p => p.filter(x => x !== d))}
+                        style={{ border:"none", background:"none", color:C.red, cursor:"pointer",
+                          fontSize:13, fontWeight:800, padding:0, lineHeight:1 }}>✕</button>
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+            <SectionLabel>FIELDS TO USE</SectionLabel>
+            <div style={{ display:"flex", flexWrap:"wrap", gap:8, marginBottom:16 }}>
+              {formatFields.length === 0 && (
+                <span style={{ fontSize:12.5, color:C.muted }}>
+                  No {isFutsalLg ? "gyms" : `${format} fields`} configured yet.</span>
+              )}
+              {formatFields.map(f => {
+                const on = !exclFields.has(f.id);
+                return (
+                  <button key={f.id} type="button" onClick={() => toggleField(f.id)}
+                    title={f.location || ""}
+                    style={{ padding:"7px 13px", borderRadius:9, fontSize:12.5, fontWeight:700,
+                      cursor:"pointer", border:`1.5px solid ${on ? C.red : C.border}`,
+                      background: on ? C.red : C.white, color: on ? C.white : C.sub }}>
+                    {on ? "✓ " : ""}{f.name}
+                  </button>
+                );
+              })}
+            </div>
             <SectionLabel>TIME SLOTS</SectionLabel>
             <div style={{ marginTop:8, marginBottom:8 }}>
               {slots.map((s,i) => (
