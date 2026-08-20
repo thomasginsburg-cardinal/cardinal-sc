@@ -467,7 +467,7 @@ const mapPractice = {
 async function fetchAll(table, cols = "*") {
   const out = [], PAGE = 1000;
   for (let from = 0; ; from += PAGE) {
-    const { data, error } = await sb.from(table).select(cols).range(from, from + PAGE - 1);
+    const { data, error } = await sb.from(table).select(cols).order("id", { ascending: true }).range(from, from + PAGE - 1);
     if (error) return { data: null, error };
     out.push(...(data || []));
     if (!data || data.length < PAGE) return { data: out, error: null };
@@ -2235,6 +2235,27 @@ function ScheduleViewer({ games, practices = [], blocked = [], fields = [], team
     else await savePractice(updated);
   };
   const [qbV, setQbV] = useState({ type:"full", startTime:"", endTime:"", reason:"" });
+  const announceSchedules = () => {
+    const lgName = activeLeague?.name || "";
+    const recipients = teams.map(tm => {
+      const tGames = games
+        .filter(g => g.homeTeamId === tm.id || g.awayTeamId === tm.id)
+        .sort((a, b) => a.date.localeCompare(b.date) || timeToMin(a.time) - timeToMin(b.time));
+      if (!tGames.length) return null;   // teams with no games get no email
+      const { subject, html } = buildTeamScheduleEmail(tm, tGames, fields, lgName);
+      return { name: tm.coachName || tm.name, email: tm.coachEmail || "",
+               role: `Coach · ${tm.name}`, missing: !tm.coachEmail,
+               count: tGames.length, subject, html };
+    }).filter(Boolean);
+    if (!recipients.length) {
+      reportSaveError("No games scheduled in this league yet — generate or add games first.");
+      return;
+    }
+    setNotify({ kind:"cancel", game:{}, changes:[], recipients,
+      custom:{ perRecipient: true, title: "Send schedule announcements",
+        headline: `${lgName || "League"} game schedules`,
+        subline: `${recipients.length} team${recipients.length !== 1 ? "s" : ""} · each coach receives only their own game list` } });
+  };
   const saveQuickBlock = async () => {
     if (qbV.type === "window" && (!qbV.startTime || !qbV.endTime)) return;
     const entry = { id: uid(), fieldId: quickBlock, date: selDate, ...qbV,
@@ -2382,19 +2403,22 @@ function ScheduleViewer({ games, practices = [], blocked = [], fields = [], team
       // Blocks are hard (field is closed → date skipped). Overlapping bookings
       // are ADVISORY, matching the rest of the app — clubs share fields for
       // practices deliberately, so those dates are created and labelled shared.
+      const seriesCap = fields.find(f => f.id === pv.fieldId)?.practiceCapacity ?? 2;
       const plan = dates.map(d => {
-        const clashes = findFieldConflicts(
-          { fieldId: pv.fieldId, date: d, time: pv.time, endTime: pv.endTime },
-          scanGames, scanPractices, blocked, 60);
+        const w = { fieldId: pv.fieldId, date: d, time: pv.time, endTime: pv.endTime };
+        const clashes = findFieldConflicts(w, scanGames, scanPractices, blocked, 60);
         // Hard: blocks AND games — a game fills the whole field. Only
-        // practice-vs-practice overlap is shareable.
+        // practice-vs-practice overlap is shareable (up to the field's capacity).
         const blockClash = clashes.find(c => c.startsWith("blocked") || c.includes(" game: ")) || null;
+        const nShare = blockClash ? 0 : overlappingPractices(w, scanPractices, 60).length;
         return { date: d, blockClash,
-                 shareClash: blockClash ? null : (clashes[0] || null) };
+                 shareClash: blockClash ? null : (clashes[0] || null),
+                 overCap: !blockClash && nShare >= seriesCap };
       });
       const create  = plan.filter(x => !x.blockClash);
       const skipped = plan.filter(x => x.blockClash);
       const shared  = create.filter(x => x.shareClash);
+      const overCap = create.filter(x => x.overCap);
       if (!create.length) {
         reportSaveError("Every date in that series is unavailable (field blocked or a game is scheduled) — pick another field or time.");
         return;
@@ -2407,6 +2431,8 @@ function ScheduleViewer({ games, practices = [], blocked = [], fields = [], team
         sub: [
           skipped.length ? `Skipping ${skipped.length} unavailable date${skipped.length > 1 ? "s" : ""} (blocked or game scheduled): ${skipped.slice(0, 3).map(x => x.date).join(", ")}${skipped.length > 3 ? " …" : ""}.` : "",
           shared.length ? `${shared.length} date${shared.length > 1 ? "s" : ""} share the field with existing bookings (e.g. ${shared[0].date}: ${shared[0].shareClash}).` : "",
+          overCap.length ? `⚠ ${overCap.length} date${overCap.length > 1 ? "s" : ""} would EXCEED the field's practice capacity (${seriesCap}/field): ${overCap.slice(0, 3).map(x => x.date).join(", ")}${overCap.length > 3 ? " …" : ""}.` : "",
+          dates.length >= 60 ? "Series capped at 60 sessions — check the end date if you expected more." : "",
         ].filter(Boolean).join(" "),
         message: "Each session is its own practice, so single dates can be moved or cancelled later (with notices). Field sharing is fine for half-field practices.",
         confirmLabel: `Create ${create.length} practices`,
@@ -2623,7 +2649,7 @@ function ScheduleViewer({ games, practices = [], blocked = [], fields = [], team
                               Unblock
                             </button>
                           ) : (
-                            <button onClick={() => setQuickBlock(f.id)} title={`Block ${f.name} on ${date}`}
+                            <button onClick={() => { setQbV({ type:"full", startTime:"", endTime:"", reason:"" }); setQuickBlock(f.id); }} title={`Block ${f.name} on ${date}`}
                               style={{ border:`1.5px solid ${C.border}`, background:C.white, color:C.red,
                                 borderRadius:7, padding:"3px 9px", fontSize:11, fontWeight:700, cursor:"pointer" }}>
                               Block
@@ -2772,7 +2798,7 @@ function ScheduleViewer({ games, practices = [], blocked = [], fields = [], team
             {(allGames || allPractices) && (
               <div style={{ display:"flex", background:C.bg, borderRadius:9, padding:3, border:`1px solid ${C.border}` }}>
                 {[[false, activeLeague?.name || "This league"],[true, "All leagues"]].map(([v,l]) => (
-                  <button key={l} onClick={() => setViewAll(v)} style={{
+                  <button key={l} onClick={() => { setViewAll(v); setTeamFilter(""); }} style={{
                     padding:"6px 14px", borderRadius:7, border:"none", cursor:"pointer",
                     fontSize:13, fontWeight:600, fontFamily:"var(--font-body)",
                     background: viewAll===v ? C.white : "transparent",
@@ -2787,6 +2813,7 @@ function ScheduleViewer({ games, practices = [], blocked = [], fields = [], team
               <Btn outline onClick={() => setPracticeModal({ date: selDate })}>＋ Add Practice</Btn>
             </div>
             )}
+            {!viewAll && <Btn onClick={announceSchedules} outline>📣 Announce</Btn>}
             <Btn onClick={exportCSV} outline>Export CSV</Btn>
             <div style={{ display:"flex", background:C.bg, borderRadius:9, padding:3, border:`1px solid ${C.border}` }}>
               {[["calendar","Calendar"],["list","List"]].map(([v,l]) => (
@@ -3931,6 +3958,8 @@ function PracticesCoach({ user, team, practices, allPractices, fields, blocked, 
     const stamp = new Date().toISOString();
     const base = {
       ...req,
+      startTime:  normTime(req.startTime),
+      endTime:    normTime(req.endTime),
       teamId:     user.teamId,
       teamName:   team?.name||"My Team",
       ageGroup:   team?.ageGroup||"",
@@ -4129,10 +4158,35 @@ function expandWeeklyDates(start, until, days) {   // days: 0=Sun … 6=Sat
    and weekday, on this date or later. Includes the practice itself. */
 function futureSeriesMatches(p, practices = []) {
   const wd = new Date(p.date + "T12:00:00").getDay();
+  const pm = timeToMin(p.time);   // canonical minutes — matches "6:00" to "6:00 PM" across legacy rows
   return practices.filter(x =>
-    x.teamId === p.teamId && x.fieldId === p.fieldId && x.time === p.time &&
+    x.teamId === p.teamId && x.fieldId === p.fieldId &&
+    (pm >= 0 ? timeToMin(x.time) === pm : x.time === p.time) &&
     x.date >= p.date && new Date(x.date + "T12:00:00").getDay() === wd
   ).sort((a, b) => a.date.localeCompare(b.date));
+}
+function buildTeamScheduleEmail(team, tGames, fields, leagueName) {
+  const fName = id => { const f = fields.find(x => x.id === id); return f ? `${f.name}${f.location ? ` (${f.location})` : ""}` : "TBD"; };
+  const fmtD = d => new Date(d + "T12:00:00").toLocaleDateString("en-US", { weekday:"short", month:"short", day:"numeric" });
+  const rows = tGames.map(g => {
+    const home = g.homeTeamId === team.id;
+    const opp = home ? (g.awayTeamName || "TBD") : (g.homeTeamName || "TBD");
+    return `<tr>
+      <td style="padding:6px 12px 6px 0;font-size:13px;color:#938C90;white-space:nowrap">${fmtD(g.date)}</td>
+      <td style="padding:6px 12px 6px 0;font-size:13px;color:#231F20;white-space:nowrap">${normTime(g.time) || g.time || ""}</td>
+      <td style="padding:6px 12px 6px 0;font-size:14px;color:#231F20;font-weight:600">${home ? "vs" : "@"} ${opp}</td>
+      <td style="padding:6px 0;font-size:12.5px;color:#938C90">${fName(g.fieldId)}</td></tr>`;
+  }).join("");
+  const subject = `${team.name} — ${leagueName ? leagueName + " " : ""}Game Schedule (${tGames.length} game${tGames.length !== 1 ? "s" : ""})`;
+  const html = cscEmailBrand("Game schedule", `
+    <div style="font-size:19px;font-weight:bold;color:#231F20;margin-bottom:4px">${team.name}</div>
+    ${leagueName ? `<p style="margin:0 0 14px;color:#938C90;font-size:13px">${leagueName}</p>` : ""}
+    <table cellpadding="0" cellspacing="0" style="width:100%">${rows}</table>
+    <p style="margin-top:16px;color:#231F20;font-size:13px;line-height:1.6">
+      "vs" = your team is home &middot; "@" = away. Any schedule changes will be emailed to you automatically.
+      Log in at <a href="https://schedule.cardinalsoccerclub.org" style="color:#D02350;font-weight:bold">schedule.cardinalsoccerclub.org</a>
+      for practices and the full calendar.</p>`);
+  return { subject, html };
 }
 function buildSeriesCancelEmail(base, rows, fieldName) {
   const range = `${base.time}${base.endTime ? `–${base.endTime}` : ""}`;
@@ -4655,12 +4709,6 @@ function FieldRequestForm({ fields, blocked, games, practices = [], requests, te
           <div style={{ marginTop:8, padding:"8px 12px", background:"#F5F3FF",
             border:"1px solid #C4B5FD", borderRadius:8, fontSize:12, color:"#6D28D9" }}>
             One team already has this field — <strong>the other half is likely available.</strong> Your request will probably be approved quickly.
-          </div>
-        )}
-        {selStatus === "busy" && (
-          <div style={{ marginTop:8, padding:"8px 12px", background:"#FEF2F2",
-            border:"1px solid #FCA5A5", borderRadius:8, fontSize:12, color:C.danger }}>
-            Both practice slots are taken for this time — the scheduler may suggest an alternative.
           </div>
         )}
         {selStatus === "open" && (
@@ -6013,7 +6061,7 @@ function SchedulerRequests({ requests, fields, games, practices, blocked = [], a
         teamId:    req.teamId,    teamName:  req.teamName,
         coachName: req.coachName, fieldId:   req.fieldId,
         fieldName: req.fieldName, date:      req.date,
-        time:      req.startTime, endTime:   req.endTime||"",
+        time:      normTime(req.startTime), endTime:   normTime(req.endTime),
         ageGroup:  req.ageGroup,
         notes:     req.notes||"", leagueId:  req.leagueId||"",
       };
@@ -6364,12 +6412,15 @@ function Modal({ title, onClose, children }) {
    working state until it resolves. */
 function ConfirmModal({ confirm, onClose }) {
   const [working, setWorking] = useState(false);
+  const lock = useRef(false);   // ref is the real lock — state alone can't stop two clicks landing before a re-render
   if (!confirm) return null;
 
   const run = async () => {
+    if (lock.current) return;
+    lock.current = true;
     setWorking(true);
     try { await confirm.onConfirm(); }
-    finally { setWorking(false); onClose(); }
+    finally { lock.current = false; setWorking(false); onClose(); }
   };
 
   return (
@@ -6393,8 +6444,8 @@ function ConfirmModal({ confirm, onClose }) {
             {working ? "Working…" : (confirm.confirmLabel || "Yes, remove")}
           </button>
           {confirm.altLabel && (
-            <button onClick={async () => { setWorking(true);
-                try { await confirm.onAlt?.(); } finally { setWorking(false); onClose(); } }}
+            <button onClick={async () => { if (lock.current) return; lock.current = true; setWorking(true);
+                try { await confirm.onAlt?.(); } finally { lock.current = false; setWorking(false); onClose(); } }}
               disabled={working} style={{
                 flex:1, padding:"10px", background:C.white, color:C.danger,
                 border:`1.5px solid ${C.danger}`, borderRadius:8, fontSize:14, fontWeight:700,
