@@ -290,9 +290,16 @@ function ClosedBadge() {
 
 function gameChanges(oldG, newG) {
   const ch = [];
-  if (oldG.date !== newG.date)       ch.push({ field: "Date",  from: oldG.date || "—",      to: newG.date || "—" });
-  if (oldG.time !== newG.time)       ch.push({ field: "Time",  from: oldG.time || "—",      to: newG.time || "—" });
-  if (oldG.fieldId !== newG.fieldId) ch.push({ field: "Field", from: oldG.fieldName || "—", to: newG.fieldName || "—" });
+  // canonical compare: "6:00" → "6:00 PM" normalization is not a change
+  const timeDiff = (a, b) => {
+    const x = timeToMin(a), y = timeToMin(b);
+    return (x >= 0 && y >= 0) ? x !== y : (a || "") !== (b || "");
+  };
+  if (oldG.date !== newG.date)        ch.push({ field: "Date",  from: oldG.date || "—",      to: newG.date || "—" });
+  if (timeDiff(oldG.time, newG.time)) ch.push({ field: "Time",  from: oldG.time || "—",      to: newG.time || "—" });
+  if (oldG.fieldId !== newG.fieldId)  ch.push({ field: "Field", from: oldG.fieldName || "—", to: newG.fieldName || "—" });
+  if (oldG.homeTeamId !== newG.homeTeamId) ch.push({ field: "Home team", from: oldG.homeTeamName || "—", to: newG.homeTeamName || "—" });
+  if (oldG.awayTeamId !== newG.awayTeamId) ch.push({ field: "Away team", from: oldG.awayTeamName || "—", to: newG.awayTeamName || "—" });
   return ch;
 }
 /* Shared branded email shell — every outgoing email uses this chrome. */
@@ -716,6 +723,9 @@ function LoginScreen({ onLogin }) {
 
 /* ─── TIME HELPERS ────────────────────────────────────────── */
 /* Canonicalize a user-typed time to "h:mm AM/PM"; leaves unparseable input as-is. */
+/* True when a nonempty time string can't be parsed — save points refuse these
+   loudly, because unparseable times are invisible to conflict/capacity checks. */
+function badTime(t) { return !!t && timeToMin(t) < 0; }
 function normTime(t) {
   const m = timeToMin(t);
   if (m < 0) return t || "";
@@ -728,7 +738,7 @@ function timeToMin(t) {
   // Take only the first time token if a range was passed (e.g. "6:00 PM - 7:00 PM")
   const first = String(t).split(/[-–—]/)[0].trim().toUpperCase();
   // Accept "H:MM", "HH:MM", "H", "HH" with optional AM/PM
-  const m = first.match(/^(\d{1,2}):?(\d{2})?\s*(AM|PM)?$/);
+  const m = first.match(/^(\d{1,2})[:;.]?(\d{2})?\s*(AM|PM)?$/);
   if (!m) return -1;
   let [, h, min, p] = m; h = parseInt(h); min = min ? parseInt(min) : 0;
   if (p === "PM" && h !== 12) h += 12;
@@ -2406,6 +2416,10 @@ function ScheduleViewer({ games, practices = [], blocked = [], fields = [], team
   // Manually add a single game (for Travel/City teams whose games aren't generated)
   const savePractice = async (p) => {
     const { repeat, ...pv } = p;
+    if (badTime(pv.time) || badTime(pv.endTime)) {
+      reportSaveError(`Couldn't understand the time "${badTime(pv.time) ? pv.time : pv.endTime}" — use a format like 6:00 PM.`);
+      return;
+    }
     pv.time = normTime(pv.time); pv.endTime = normTime(pv.endTime);
     const team = teams.find(tm => tm.id === pv.teamId);
     const base = { ...pv, leagueId: activeLeagueId,
@@ -2583,6 +2597,18 @@ function ScheduleViewer({ games, practices = [], blocked = [], fields = [], team
                         </div>
                       </div>
                       {viewAll && x.leagueId && <span className="csc-tag" style={{ fontSize:10, marginLeft:8, flexShrink:0 }}>{lgName(x.leagueId)}</span>}
+                      {!viewAll && x._source !== "imported" && x._type === "game" && (
+                        <button onClick={() => {
+                            const { _type, _source, ...ev } = x;
+                            setGameModal(ev);
+                          }}
+                          title="Edit game (time, opponents, anything)"
+                          style={{ border:`1.5px solid ${C.border}`, background:C.white, color:C.red,
+                            borderRadius:7, padding:"2px 9px", fontSize:11, fontWeight:700,
+                            cursor:"pointer", marginLeft:8, flexShrink:0 }}>
+                          Edit
+                        </button>
+                      )}
                       {!viewAll && x._source !== "imported" && (
                         <button onClick={() => { setMoveTarget(x); setMoveField(""); }}
                           title="Move to another field"
@@ -4040,6 +4066,10 @@ function PracticesCoach({ user, team, practices, allPractices, fields, blocked, 
       ? expandWeeklyDates(req.date, repeatUntil, repeatDays).slice(0, 30)   // sanity cap
       : [req.date];
     if (!dates.length) { reportSaveError("No dates match that repeat pattern."); return; }
+    if (badTime(req.startTime) || badTime(req.endTime)) {
+      reportSaveError(`Couldn't understand the time "${badTime(req.startTime) ? req.startTime : req.endTime}" — use a format like 6:00 PM.`);
+      return;
+    }
     const stamp = new Date().toISOString();
     const base = {
       ...req,
