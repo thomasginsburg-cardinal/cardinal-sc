@@ -726,6 +726,15 @@ function LoginScreen({ onLogin }) {
 /* True when a nonempty time string can't be parsed — save points refuse these
    loudly, because unparseable times are invisible to conflict/capacity checks. */
 function badTime(t) { return !!t && timeToMin(t) < 0; }
+/* Chronological comparator: parses times so "9:00 AM" sorts before "1:00 PM";
+   unparseable/blank times sink to the end. */
+function byTime(a, b) {
+  const x = timeToMin(a?.time), y = timeToMin(b?.time);
+  if (x < 0 && y < 0) return 0;
+  if (x < 0) return 1;
+  if (y < 0) return -1;
+  return x - y;
+}
 function normTime(t) {
   const m = timeToMin(t);
   if (m < 0) return t || "";
@@ -1865,7 +1874,7 @@ function FieldsManager({ fields, blocked, games, practices = [], teams = [], use
                         removable: false,
                       }));
                     const dayItems = [...dayBlocks, ...dayGames, ...dayPractices]
-                      .sort((a,b) => (a.time||"").localeCompare(b.time||""));
+                      .sort(byTime);
                     const colorFor = k => k==="game" ? C.warn : k==="practice" ? "#185FA5" : C.danger;
 
                     return (
@@ -2329,7 +2338,7 @@ function ScheduleViewer({ games, practices = [], blocked = [], fields = [], team
       ...(allPractices || []).filter(x => x.date === d && x.leagueId && x.leagueId !== activeLeagueId)
         .map(x => ({ time:x.time, endTime:x.endTime, label:`${x.teamName || "Team"} practice`,
                      field:x.fieldName, lg:lgName(x.leagueId) || "Other league" })),
-    ].sort((a, b) => (a.time || "").localeCompare(b.time || ""));
+    ].sort(byTime);
   };
 
   // ── Calendar helpers ──────────────────────────────────────
@@ -2538,7 +2547,7 @@ function ScheduleViewer({ games, practices = [], blocked = [], fields = [], team
 
   // ── Day detail panel ─────────────────────────────────────
   const DayDetail = ({ date }) => {
-    const evts = eventsOnDate(date).sort((a,b)=>(a.time||"").localeCompare(b.time||""));
+    const evts = eventsOnDate(date).sort(byTime);
     const others = otherLeagueOnDate(date);
     const d    = new Date(date+"T12:00:00");
     const isToday = date === today;
@@ -2655,7 +2664,7 @@ function ScheduleViewer({ games, practices = [], blocked = [], fields = [], team
               : fields.map(f => {
                   const st       = fieldStatusForDate(f.id, date);
                   const fieldEvts = evts.filter(x => x.fieldId === f.id)
-                    .sort((a,b) => (a.time||"").localeCompare(b.time||""));
+                    .sort(byTime);
                   return (
                     <div key={f.id} style={{ padding:"10px 0", borderBottom:`1px solid ${C.border}` }}>
                       <div style={{ display:"flex", justifyContent:"space-between", alignItems:"center" }}>
@@ -2816,7 +2825,7 @@ function ScheduleViewer({ games, practices = [], blocked = [], fields = [], team
              (x.teamName||"").toLowerCase().includes(q) ||
              (x.reason||"").toLowerCase().includes(q);
     })
-    .sort((a,b) => a.date!==b.date ? a.date.localeCompare(b.date) : (a.time||"").localeCompare(b.time||""));
+    .sort((a,b) => a.date !== b.date ? a.date.localeCompare(b.date) : byTime(a, b));
 
   // ── Render ────────────────────────────────────────────────
   return (
@@ -3964,7 +3973,7 @@ function PracticesAdmin({ practices, teams, fields, upPractices }) {
   const filtered = practices
     .filter(p => filterAG==="All" || p.ageGroup===filterAG)
     .filter(p => !search || p.teamName.toLowerCase().includes(search.toLowerCase()))
-    .sort((a,b) => a.date!==b.date ? a.date.localeCompare(b.date) : a.time.localeCompare(b.time));
+    .sort((a,b) => a.date !== b.date ? a.date.localeCompare(b.date) : byTime(a, b));
 
   const del = (p) => {
     setConfirm({
@@ -5853,10 +5862,10 @@ function LiningTracker({ fields, games, liningLogs, upLiningLogs, user, today })
 function TodaySchedule({ fields, games, practices, today }) {
   const todayGames = games
     .filter(g => g.date === today)
-    .sort((a,b) => (a.time||"").localeCompare(b.time||""));
+    .sort(byTime);
   const todayPractices = practices
     .filter(p => p.date === today)
-    .sort((a,b) => (a.time||"").localeCompare(b.time||""));
+    .sort(byTime);
 
   const formatted = fmtDate(today, { weekday:"long", month:"long", day:"numeric", year:"numeric" });
 
