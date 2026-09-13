@@ -726,6 +726,11 @@ function LoginScreen({ onLogin }) {
 /* True when a nonempty time string can't be parsed — save points refuse these
    loudly, because unparseable times are invisible to conflict/capacity checks. */
 function badTime(t) { return !!t && timeToMin(t) < 0; }
+/* Pending requests whose date has passed need no decision or email — they're
+   hidden from active queues (still in the DB and coach history). */
+function staleReq(r) {
+  return r.status === "pending" && r.date < new Date().toISOString().slice(0, 10);
+}
 /* Chronological comparator: parses times so "9:00 AM" sorts before "1:00 PM";
    unparseable/blank times sink to the end. */
 function byTime(a, b) {
@@ -1163,7 +1168,7 @@ function AdminDashboard(props) {
     { id:"users",     icon:"ti-key", label:"Users & Access" },
   ];
 
-  const pendingReqs = requests.filter(r => r.status === "pending");
+  const pendingReqs = requests.filter(r => r.status === "pending" && !staleReq(r));
   const stats = [
     { label:"Teams",     value:leagueTeams.length },
     { label:"Fields",    value:fields.length },
@@ -4914,7 +4919,7 @@ function RequestsAdmin({ requests }) {
 
   return (
     <div>
-      <PageHeader title="Field Requests" subtitle={`${requests.filter(r=>r.status==="pending").length} pending approval`} />
+      <PageHeader title="Field Requests" subtitle={`${requests.filter(r => r.status === "pending" && !staleReq(r)).length} pending approval${requests.filter(staleReq).length ? ` · ${requests.filter(staleReq).length} past-dated hidden` : ""}`} />
       <div style={{ display:"flex", gap:8, marginBottom:20 }}>
         {[["pending","Pending"],["approved","Approved"],["denied","Denied"],["all","All"]].map(([v,l]) => (
           <Chip key={v} active={filter===v} onClick={() => setFilter(v)}>{l}</Chip>
@@ -5975,7 +5980,7 @@ function StaffDashboard(props) {
     { id:"leagues",   icon:"ti-trophy", label:"Leagues" },
   ];
 
-  const pendingReqs = requests.filter(r => r.status === "pending");
+  const pendingReqs = requests.filter(r => r.status === "pending" && !staleReq(r));
   const stats = [
     { label:"Teams",   value:leagueTeams.length },
     { label:"Fields",  value:fields.length },
@@ -6074,7 +6079,7 @@ function StaffDashboard(props) {
 function SchedulerDashboard({ user, fields, blocked, games, practices, requests,
                                upBlocked, upPractices, upRequests, onLogout }) {
   const [tab, setTab] = useState("requests");
-  const pending = requests.filter(r => r.status === "pending");
+  const pending = requests.filter(r => r.status === "pending" && !staleReq(r));
 
   return (
     <div className="csc-shell" style={{ display:"flex", height:"100vh", fontFamily:"var(--font-body)", background:C.bg }}>
@@ -6225,7 +6230,8 @@ function SchedulerRequests({ requests, fields, games, practices, blocked = [], a
     setModal(null);
   };
 
-  const counts = { pending: requests.filter(r=>r.status==="pending").length,
+  const stale = requests.filter(staleReq);
+  const counts = { pending: requests.filter(r => r.status === "pending" && !staleReq(r)).length,
                    approved: requests.filter(r=>r.status==="approved").length,
                    denied: requests.filter(r=>r.status==="denied").length };
 
@@ -6245,6 +6251,7 @@ function SchedulerRequests({ requests, fields, games, practices, blocked = [], a
           <div style={{ display:"flex", flexDirection:"column", gap:12 }}>
             {filtered.map(r => {
               const d = new Date(r.date+"T12:00:00");
+              if (staleReq(r)) return null;
               const isPending = r.status === "pending";
               return (
                 <div key={r.id} style={{ background:C.white, borderRadius:12, padding:"18px 20px",
