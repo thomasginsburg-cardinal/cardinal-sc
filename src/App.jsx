@@ -456,7 +456,7 @@ const mapPractice = {
     coach_name:p.coachName??null,
     field_id:p.fieldId,  field_name:p.fieldName,
     date:p.date,     time:p.time,              end_time:p.endTime??null,
-    age_group:p.ageGroup,
+    age_group:p.ageGroup, full_field:p.fullField??false,
     notes:p.notes??null, league_id:p.leagueId??null,
   }),
   fromRow: r => ({
@@ -464,6 +464,7 @@ const mapPractice = {
     coachName:r.coach_name??"",
     fieldId:r.field_id,  fieldName:r.field_name,
     date:r.date,     time:r.time,              endTime:r.end_time??"",
+    fullField:!!r.full_field,
     ageGroup:r.age_group,
     notes:r.notes??"",   leagueId:r.league_id??"",
   }),
@@ -828,14 +829,15 @@ function computeFieldStatus({ fieldId, date, cap = 2, blocked = [], games = [], 
       .map(b => {
         const s = timeToMin(b.startTime);
         const e = b.endTime ? timeToMin(b.endTime) : s + 60;
-        return s >= 0 ? { s, e: e >= 0 ? e : s + 60 } : null;
+        return s >= 0 ? { s, e: e >= 0 ? e : s + 60, w: 1 } : null;
       }),
     ...practices
       .filter(p => p.fieldId === fieldId && p.date === date && p.time)
       .map(p => {
         const s = timeToMin(p.time);
         const e = p.endTime ? timeToMin(p.endTime) : s + 60;
-        return s >= 0 ? { s, e: e >= 0 ? e : s + 60 } : null;
+        // a scrimmage (fullField) occupies every slot on the field
+        return s >= 0 ? { s, e: e >= 0 ? e : s + 60, w: p.fullField ? cap : 1 } : null;
       }),
   ].filter(Boolean);
 
@@ -847,7 +849,7 @@ function computeFieldStatus({ fieldId, date, cap = 2, blocked = [], games = [], 
 
   // Peak concurrent occupancy across all windows
   const peak = windows.length
-    ? Math.max(...windows.map(w => windows.filter(o => o.s < w.e && o.e > w.s).length))
+    ? Math.max(...windows.map(w => windows.filter(o => o.s < w.e && o.e > w.s).reduce((n, o) => n + (o.w || 1), 0)))
     : count;  // fall back to raw count if no parseable times
 
   if (peak < cap)
@@ -2452,8 +2454,11 @@ function ScheduleViewer({ games, practices = [], blocked = [], fields = [], team
         // Hard: blocks AND games — a game fills the whole field. Only
         // practice-vs-practice overlap is shareable (up to the field's capacity).
         const blockClash = clashes.find(c => c.startsWith("blocked") || c.includes(" game: ")) || null;
-        const nShare = blockClash ? 0 : overlappingPractices(w, scanPractices, 60).length;
-        return { date: d, blockClash,
+        const oPr = blockClash ? [] : overlappingPractices(w, scanPractices, 60);
+        const scHit = !blockClash && (oPr.find(p => p.fullField) || (pv.fullField && oPr[0]));
+        const hard2 = blockClash || (scHit ? `${normTime(scHit.time) || scHit.time} ${scHit.fullField ? "scrimmage" : "practice"}: ${scHit.teamName || ""}` : null);
+        const nShare = hard2 ? 0 : oPr.length;
+        return { date: d, blockClash: hard2,
                  shareClash: blockClash ? null : (clashes[0] || null),
                  overCap: !blockClash && nShare >= seriesCap };
       });
@@ -2595,7 +2600,7 @@ function ScheduleViewer({ games, practices = [], blocked = [], fields = [], team
                           <span style={{ fontSize:13, fontWeight:600, color:C.text }}>
                             {isGame
                               ? `${x.homeTeamName||x.reason} vs ${x.awayTeamName||""}`
-                              : x.teamName||x.reason}
+                              : `${x.teamName||x.reason}${x.fullField ? " · SCRIMMAGE" : ""}`}
                           </span>
                           {x.ageGroup && (
                             <span style={{ fontSize:10, padding:"1px 6px", borderRadius:8,
@@ -2720,8 +2725,8 @@ function ScheduleViewer({ games, practices = [], blocked = [], fields = [], team
                               <span style={{ width:8,height:8,borderRadius:"50%",background:x._type==="game"?C.danger:"#185FA5",flexShrink:0,display:"inline-block" }} />
                               <span style={{ fontWeight:600, color:C.text }}>
                                 {x._type==="game"
-                                  ? `${x.homeTeamName||x.reason}${x.awayTeamName ? ` vs ${x.awayTeamName}` : ""}`
-                                  : x.teamName||x.reason}
+                                  ? `${x.homeTeamName||x.reason}${x.awayTeamName ? ` vs ${x.awayTeamName}` : ""}${x.fullField ? " · SCRIMMAGE" : ""}`
+                                  : `${x.teamName||x.reason}${x.fullField ? " · SCRIMMAGE" : ""}`}
                               </span>
                               {x.ageGroup && (
                                 <span style={{ fontSize:10, padding:"1px 5px", borderRadius:6,
@@ -3873,7 +3878,7 @@ function FieldCalendarView({ fields, blocked, games, practices = [] }) {
           const fWindows   = fBlocks.filter(b => !b.eventType && b.type==="window" && b.startTime);
           const fGames     = dayGames.filter(g => g.fieldId===field.id);
           const fPractices = dayPractices.filter(p => p.fieldId===field.id);
-          const pracSlotsUsed = pracBlocks.length + fPractices.length;
+          const pracSlotsUsed = pracBlocks.length + fPractices.reduce((n, p) => n + (p.fullField ? cap : 1), 0);
           const hasGame    = fGames.length > 0 || gameBlocks.length > 0;
 
           let borderCol, statusLabel;
@@ -4427,6 +4432,12 @@ function PracticeForm({ initial, fields, blocked, games, allPractices, teamId, t
         </div>
       </div>
 
+      <label style={{ display:"flex", alignItems:"center", gap:8, fontSize:13.5, fontWeight:600,
+        color:C.text, cursor:"pointer", marginTop:2 }}>
+        <input type="checkbox" checked={v.fullField || false}
+          onChange={e => setV(p => ({ ...p, fullField: e.target.checked }))} />
+        Scrimmage — reserves the whole field (no sharing)
+      </label>
       {teams && !initial?.id && (
         <div>
           <label style={{ display:"flex", alignItems:"center", gap:8, fontSize:13.5, fontWeight:600,
@@ -4709,13 +4720,19 @@ function FieldRequestForm({ fields, blocked, games, practices = [], requests, te
     : findFieldConflicts(win(fieldId), games, [], blocked, 60);
   const pracsFor = (fieldId) => (!v.date || !v.startTime) ? []
     : overlappingPractices(win(fieldId), practices, 60);
-  const conflictsFor = (fieldId) => hardFor(fieldId);
+  const conflictsFor = (fieldId) => {
+    const h = hardFor(fieldId);
+    if (h.length) return h;
+    const sc = pracsFor(fieldId).find(p => p.fullField);
+    return sc ? [`${normTime(sc.time) || sc.time} scrimmage: ${sc.teamName || "reserved"}`] : [];
+  };
   const getStatus = (fieldId) => {
     if (!v.date) return null;
     const fullDay = blocked.some(b => b.fieldId === fieldId && b.date === v.date
       && !b.eventType && (b.type === "full" || !b.startTime));
     if (fullDay) return "blocked";
     if (hardFor(fieldId).length) return "busy";
+    if (pracsFor(fieldId).some(p => p.fullField)) return "busy";   // scrimmage reserves the field
     const cap = fields.find(f => f.id === fieldId)?.practiceCapacity ?? 2;
     const n = pracsFor(fieldId).length;
     if (n >= cap) return "full";
@@ -6153,7 +6170,7 @@ function SchedulerRequests({ requests, fields, games, practices, blocked = [], a
     .filter(r => filter==="all" || r.status===filter)
     .sort((a,b) => (a.createdAt || "").localeCompare(b.createdAt || ""));
 
-  const handleDecision = async ({ req, decision, note, altFieldId, altFieldName, altDate, altStart, altEnd }) => {
+  const handleDecision = async ({ req, decision, note, altFieldId, altFieldName, altDate, altStart, altEnd, asScrimmage }) => {
     const isAlt = decision === "denied" &&
       (altFieldId || altDate !== req.date || altStart !== req.startTime || altEnd !== req.endTime);
     const updated = requests.map(r => r.id!==req.id ? r : {
@@ -6178,6 +6195,15 @@ function SchedulerRequests({ requests, fields, games, practices, blocked = [], a
       }
       const cap = fields.find(f => f.id === req.fieldId)?.practiceCapacity ?? 2;
       const sharing = overlappingPractices(reqWin, allPractices || practices, 60);
+      const resv = sharing.find(p => p.fullField);
+      if (resv) {
+        reportSaveError(`Can't approve — ${req.fieldName} is reserved for a scrimmage (${resv.teamName || "another team"}) on ${req.date}. Suggest an alternative time instead.`);
+        return;
+      }
+      if (asScrimmage && sharing.length > 0) {
+        reportSaveError(`Can't approve as a scrimmage — ${req.fieldName} already has ${sharing.length} practice${sharing.length > 1 ? "s" : ""} in that window (a scrimmage needs the whole field). Move them first or approve as a normal practice.`);
+        return;
+      }
       if (sharing.length >= cap) {
         reportSaveError(`Can't approve — ${req.fieldName} is at practice capacity (${sharing.length}/${cap}) on ${req.date}. Suggest an alternative time instead.`);
         return;
@@ -6191,6 +6217,7 @@ function SchedulerRequests({ requests, fields, games, practices, blocked = [], a
         coachName: req.coachName, fieldId:   req.fieldId,
         fieldName: req.fieldName, date:      req.date,
         time:      normTime(req.startTime), endTime:   normTime(req.endTime),
+        fullField: !!asScrimmage,
         ageGroup:  req.ageGroup,
         notes:     req.notes||"", leagueId:  req.leagueId||"",
       };
@@ -6273,6 +6300,12 @@ function SchedulerRequests({ requests, fields, games, practices, blocked = [], a
                           );
                           const cap = fields.find(f => f.id === r.fieldId)?.practiceCapacity ?? 2;
                           const sh = overlappingPractices(w, allPractices || practices, 60);
+                          const sc = sh.find(p => p.fullField);
+                          if (sc) return (
+                            <div style={{ fontSize:12, color:"#D02350", fontWeight:700, marginTop:3 }}>
+                              ⚠ Field reserved — scrimmage: {sc.teamName || "another team"}
+                            </div>
+                          );
                           if (sh.length >= cap) return (
                             <div style={{ fontSize:12, color:"#D02350", fontWeight:700, marginTop:3 }}>
                               ⚠ Field at practice capacity ({sh.length}/{cap})
@@ -6338,9 +6371,11 @@ function ReviewModal({ req, fields, games = [], practices = [], blocked = [], on
   const reqHard = findFieldConflicts(reqWin, games, [], blocked, 60);
   const reqCap  = fields.find(f => f.id === req.fieldId)?.practiceCapacity ?? 2;
   const reqShare = overlappingPractices(reqWin, practices, 60);
-  const reqBad  = reqHard.length > 0 || reqShare.length >= reqCap;
+  const reqScrim = reqShare.find(p => p.fullField);
+  const reqBad  = reqHard.length > 0 || !!reqScrim || reqShare.length >= reqCap;
   // A request that can't be approved shouldn't default to Approve
   const [decision, setDecision] = useState(reqBad ? "denied" : "approved");
+  const [asScrim,  setAsScrim]  = useState(false);
   const [note,     setNote]     = useState("");
   const [altField, setAltField] = useState("");
   const [altDate,  setAltDate]  = useState(req.date || "");
@@ -6382,7 +6417,13 @@ function ReviewModal({ req, fields, games = [], practices = [], blocked = [], on
             ⚠ Can't be approved — {reqHard[0]}{reqHard.length > 1 ? ` (+${reqHard.length-1} more)` : ""}
           </div>
         )}
-        {reqHard.length === 0 && reqShare.length >= reqCap && (
+        {reqHard.length === 0 && reqScrim && (
+          <div style={{ padding:"9px 12px", background:"#FEE2E2", border:"1px solid #FCA5A5",
+            borderRadius:8, fontSize:12.5, fontWeight:700, color:C.danger }}>
+            ⚠ Field reserved — scrimmage: {reqScrim.teamName || "another team"}
+          </div>
+        )}
+        {reqHard.length === 0 && !reqScrim && reqShare.length >= reqCap && (
           <div style={{ padding:"9px 12px", background:"#FEE2E2", border:"1px solid #FCA5A5",
             borderRadius:8, fontSize:12.5, fontWeight:700, color:C.danger }}>
             ⚠ Field at practice capacity ({reqShare.length}/{reqCap})
@@ -6447,8 +6488,15 @@ function ReviewModal({ req, fields, games = [], practices = [], blocked = [], on
       )}
 
       <div style={{ display:"flex", gap:10, marginTop:4 }}>
+        {decision === "approved" && (
+          <label style={{ display:"flex", alignItems:"center", gap:8, fontSize:13, fontWeight:600,
+            color:C.text, cursor:"pointer", marginBottom:12 }}>
+            <input type="checkbox" checked={asScrim} onChange={e => setAsScrim(e.target.checked)} />
+            Scrimmage — reserve the whole field (no sharing)
+          </label>
+        )}
         <Btn onClick={() => onDecide({
-          req, decision, note,
+          req, decision, note, asScrimmage: asScrim,
           altFieldId:   altField,
           altFieldName: altFieldObj?.name||"",
           altDate, altStart, altEnd
