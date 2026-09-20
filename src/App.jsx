@@ -405,7 +405,7 @@ const mapRequest = {
     field_id:r.fieldId,    field_name:r.fieldName,
     date:r.date,           start_time:r.startTime,    end_time:r.endTime,
     notes:r.notes??null,   status:r.status,           scheduler_note:r.schedulerNote??null,
-    created_at:r.createdAt??null,
+    created_at:r.createdAt??null, decided_by:r.decidedBy??null,
     alt_field_id:r.altFieldId??null, alt_field_name:r.altFieldName??null,
     alt_date:r.altDate??null, alt_start_time:r.altStartTime??null, alt_end_time:r.altEndTime??null,
     age_group:r.ageGroup??null, league_id:r.leagueId??null,
@@ -416,7 +416,7 @@ const mapRequest = {
     fieldId:r.field_id,    fieldName:r.field_name,
     date:r.date,           startTime:r.start_time,    endTime:r.end_time,
     notes:r.notes??"",     status:r.status,           schedulerNote:r.scheduler_note??"",
-    createdAt:r.created_at??"",
+    createdAt:r.created_at??"",   decidedBy:r.decided_by??"",
     altFieldId:r.alt_field_id??"",  altFieldName:r.alt_field_name??"",
     altDate:r.alt_date??"",  altStartTime:r.alt_start_time??"",  altEndTime:r.alt_end_time??"",
     ageGroup:r.age_group??"",  leagueId:r.league_id??"",
@@ -433,7 +433,7 @@ const mapGame = {
     away_team_id:g.awayTeamId,   away_team_name:g.awayTeamName,
     field_id:g.fieldId,          field_name:g.fieldName,
     date:g.date, time:g.time,    end_time:g.endTime??null,
-    age_group:g.ageGroup,
+    age_group:g.ageGroup,        created_by:g.createdBy??null,
     status:g.status,             league_id:g.leagueId,
   }),
   fromRow: r => ({
@@ -442,7 +442,7 @@ const mapGame = {
     awayTeamId:r.away_team_id,   awayTeamName:r.away_team_name,
     fieldId:r.field_id,          fieldName:r.field_name,
     date:r.date, time:r.time,    endTime:r.end_time??"",
-    ageGroup:r.age_group,
+    ageGroup:r.age_group,        createdBy:r.created_by??"",
     status:r.status,             leagueId:r.league_id,
   }),
 };
@@ -456,7 +456,7 @@ const mapPractice = {
     coach_name:p.coachName??null,
     field_id:p.fieldId,  field_name:p.fieldName,
     date:p.date,     time:p.time,              end_time:p.endTime??null,
-    age_group:p.ageGroup, full_field:p.fullField??false,
+    age_group:p.ageGroup, full_field:p.fullField??false, created_by:p.createdBy??null,
     notes:p.notes??null, league_id:p.leagueId??null,
   }),
   fromRow: r => ({
@@ -464,7 +464,7 @@ const mapPractice = {
     coachName:r.coach_name??"",
     fieldId:r.field_id,  fieldName:r.field_name,
     date:r.date,     time:r.time,              endTime:r.end_time??"",
-    fullField:!!r.full_field,
+    fullField:!!r.full_field, createdBy:r.created_by??"",
     ageGroup:r.age_group,
     notes:r.notes??"",   leagueId:r.league_id??"",
   }),
@@ -2241,7 +2241,7 @@ function NotifyModal({ kind, game = {}, changes = [], recipients = [], custom, o
 
 function ScheduleViewer({ games, practices = [], blocked = [], fields = [], teams = [], users = [], leagues = [],
                           allGames = null, allPractices = null, allTeams = null,
-                          upGames, upPractices, upBlocked, activeLeagueId, activeLeague }) {
+                          upGames, upPractices, upBlocked, activeLeagueId, activeLeague, user = null }) {
   // conflict machinery must see EVERY league's bookings — fields are shared
   const scanGames = allGames || games, scanPractices = allPractices || practices;
   const today      = new Date().toISOString().split("T")[0];
@@ -2437,6 +2437,7 @@ function ScheduleViewer({ games, practices = [], blocked = [], fields = [], team
       return;
     }
     pv.time = normTime(pv.time); pv.endTime = normTime(pv.endTime);
+    pv.createdBy = pv.createdBy || user?.name || "";
     const team = teams.find(tm => tm.id === pv.teamId);
     const base = { ...pv, leagueId: activeLeagueId,
       teamName: team?.name || pv.teamName || "", coachName: team?.coachName || "",
@@ -2520,6 +2521,7 @@ function ScheduleViewer({ games, practices = [], blocked = [], fields = [], team
       ...g,
       id: g.id || uid(),
       leagueId: activeLeagueId,
+      createdBy: g.createdBy || user?.name || "",
       status: g.status || "scheduled",
       fieldName: fields.find(f => f.id === g.fieldId)?.name || g.fieldName || "",
     };
@@ -3011,6 +3013,7 @@ function ScheduleViewer({ games, practices = [], blocked = [], fields = [], team
             <div style={{ fontSize:13, color:C.sub }}>
               {fmtDate(moveTarget.date)}{moveTarget.time ? ` · ${fmtTime(moveTarget.time)}` : ""}
               {moveTarget.endTime ? `–${fmtTime(moveTarget.endTime)}` : ""} · currently {moveTarget.fieldName || "—"}
+              {moveTarget.createdBy ? ` · added by ${moveTarget.createdBy}` : ""}
             </div>
             <div>
               <Label>NEW FIELD</Label>
@@ -3269,7 +3272,7 @@ function from24(hhmm) {
 /* ═══════════════════════════════════════════════════════════
    SCHEDULE GENERATOR
 ═══════════════════════════════════════════════════════════ */
-function ScheduleGenerator({ teams, fields, games, practices = [], blocked = [], allGames = null, allPractices = null, upGames, onDone, activeLeague, activeLeagueId }) {
+function ScheduleGenerator({ teams, fields, games, practices = [], blocked = [], allGames = null, allPractices = null, upGames, onDone, activeLeague, activeLeagueId, user = null }) {
   const leagueAGs = activeLeague?.ageGroups || AGE_GROUPS;
   const fmtMap    = getFormatMap(activeLeague);
 
@@ -3380,6 +3383,7 @@ function ScheduleGenerator({ teams, fields, games, practices = [], blocked = [],
           date:         d,         time:         tm,
           ageGroup,     status:"scheduled",
           leagueId:     activeLeagueId,
+          createdBy:    user?.name || "",
         });
       });
     }
@@ -6150,7 +6154,7 @@ function SchedulerDashboard({ user, fields, blocked, games, practices, requests,
         {tab==="requests" && (
           <SchedulerRequests
             requests={requests} fields={fields} games={games} practices={practices}
-            blocked={blocked} upRequests={upRequests} upPractices={upPractices} />
+            blocked={blocked} upRequests={upRequests} upPractices={upPractices} user={user} />
         )}
         {tab==="calendar" && (
           <FieldCalendarView fields={fields} blocked={blocked} games={games} practices={practices}
@@ -6162,7 +6166,7 @@ function SchedulerDashboard({ user, fields, blocked, games, practices, requests,
 }
 
 /* ─── SCHEDULER REQUESTS PANEL ───────────────────────────── */
-function SchedulerRequests({ requests, fields, games, practices, blocked = [], allGames = null, allPractices = null, upRequests, upPractices }) {
+function SchedulerRequests({ requests, fields, games, practices, blocked = [], allGames = null, allPractices = null, upRequests, upPractices, user = null }) {
   const [filter,  setFilter]  = useState("pending");
   const [modal,   setModal]   = useState(null);
 
@@ -6176,6 +6180,7 @@ function SchedulerRequests({ requests, fields, games, practices, blocked = [], a
     const updated = requests.map(r => r.id!==req.id ? r : {
       ...r,
       status:        decision,
+      decidedBy:     user?.name || "",
       schedulerNote: note||"",
       altFieldId:    isAlt ? (altFieldId||"")   : "",
       altFieldName:  isAlt ? (altFieldName||"") : "",
@@ -6217,7 +6222,7 @@ function SchedulerRequests({ requests, fields, games, practices, blocked = [], a
         coachName: req.coachName, fieldId:   req.fieldId,
         fieldName: req.fieldName, date:      req.date,
         time:      normTime(req.startTime), endTime:   normTime(req.endTime),
-        fullField: !!asScrimmage,
+        fullField: !!asScrimmage, createdBy: user?.name || "",
         ageGroup:  req.ageGroup,
         notes:     req.notes||"", leagueId:  req.leagueId||"",
       };
@@ -6290,6 +6295,8 @@ function SchedulerRequests({ requests, fields, games, practices, blocked = [], a
                         <span style={{ fontWeight:700, fontSize:15 }}>{r.teamName}</span>
                         {r.createdAt && <span style={{ fontSize:11, color:C.muted, marginLeft:8 }}>
                           received {new Date(r.createdAt).toLocaleString([], { month:"short", day:"numeric", hour:"numeric", minute:"2-digit" })}</span>}
+                        {r.status !== "pending" && r.decidedBy && <span style={{ fontSize:11, color:C.muted, marginLeft:8 }}>
+                          · {r.status} by {r.decidedBy}</span>}
                         {r.status === "pending" && (() => {
                           const w = { fieldId: r.fieldId, date: r.date, time: r.startTime, endTime: r.endTime };
                           const hard = findFieldConflicts(w, allGames || games, [], blocked, 60);
