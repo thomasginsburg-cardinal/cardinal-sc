@@ -727,6 +727,14 @@ function LoginScreen({ onLogin }) {
 /* True when a nonempty time string can't be parsed — save points refuse these
    loudly, because unparseable times are invisible to conflict/capacity checks. */
 function badTime(t) { return !!t && timeToMin(t) < 0; }
+/* Week bounds (Sun–Sat, matching the calendar grid) containing a date. */
+function weekOf(dateStr) {
+  const d = new Date(dateStr + "T12:00:00");
+  const start = new Date(d); start.setDate(d.getDate() - d.getDay());
+  const end   = new Date(start); end.setDate(start.getDate() + 6);
+  const iso = x => x.toISOString().slice(0, 10);
+  return { ws: iso(start), we: iso(end) };
+}
 /* Pending requests whose date has passed need no decision or email — they're
    hidden from active queues (still in the DB and coach history). */
 function staleReq(r) {
@@ -6329,6 +6337,25 @@ function SchedulerRequests({ requests, fields, games, practices, blocked = [], a
                             </div>
                           );
                         })()}
+                        {r.status === "pending" && (() => {
+                          const { ws, we } = weekOf(r.date);
+                          const wk = (allPractices || practices).filter(p =>
+                            p.teamId === r.teamId && p.date >= ws && p.date <= we);
+                          const sibs = requests.filter(q => q.id !== r.id && q.teamId === r.teamId
+                            && q.status === "pending" && !staleReq(q) && q.date >= ws && q.date <= we).length;
+                          if (!wk.length && !sibs) return (
+                            <div style={{ fontSize:11, color:C.muted, marginTop:2 }}>
+                              First practice that week for this team
+                            </div>
+                          );
+                          const days = wk.map(p =>
+                            new Date(p.date + "T12:00:00").toLocaleDateString("en-US", { weekday:"short" })).join(", ");
+                          return (
+                            <div style={{ fontSize:11, color:"#92400E", fontWeight:600, marginTop:2 }}>
+                              Team already has {wk.length} practice{wk.length !== 1 ? "s" : ""} that week{days ? ` (${days})` : ""}{sibs ? ` · +${sibs} more pending that week` : ""}
+                            </div>
+                          );
+                        })()}
                         <span style={{ fontSize:11, background:C.red, color:"#fff",
                           padding:"2px 7px", borderRadius:8 }}>{r.ageGroup}</span>
                         <span style={{ fontSize:12, color:C.muted }}>via {r.coachName}</span>
@@ -6418,6 +6445,19 @@ function ReviewModal({ req, fields, games = [], practices = [], blocked = [], on
 
       {/* Decision */}
       <div>
+        {(() => {
+          const { ws, we } = weekOf(req.date);
+          const wk = practices.filter(p => p.teamId === req.teamId && p.date >= ws && p.date <= we);
+          if (!wk.length) return null;
+          const days = wk.map(p =>
+            new Date(p.date + "T12:00:00").toLocaleDateString("en-US", { weekday:"short" })).join(", ");
+          return (
+            <div style={{ padding:"8px 12px", background:C.bg, borderRadius:8, fontSize:12.5, color:C.text }}>
+              <strong>{req.teamName}</strong> already has {wk.length} practice{wk.length !== 1 ? "s" : ""} the week of {ws} ({days}).
+              Rec teams typically practice once a week; Travel twice.
+            </div>
+          );
+        })()}
         {reqHard.length > 0 && (
           <div style={{ padding:"9px 12px", background:"#FEE2E2", border:"1px solid #FCA5A5",
             borderRadius:8, fontSize:12.5, fontWeight:700, color:C.danger }}>
