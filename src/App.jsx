@@ -2269,10 +2269,30 @@ function ScheduleViewer({ games, practices = [], blocked = [], fields = [], team
   const [quickBlock, setQuickBlock] = useState(null);   // fieldId being blocked from the day view
   const [moveTarget, setMoveTarget] = useState(null);   // event being moved to another field
   const [moveField,  setMoveField]  = useState("");
-  const moveClash = (fid) => !moveTarget ? [] : findFieldConflicts(
-    { fieldId: fid, date: moveTarget.date, time: moveTarget.time, endTime: moveTarget.endTime,
-      excludeGameId: moveTarget.id },
-    scanGames, scanPractices, blocked, moveTarget._type === "game" ? 90 : 60);
+  // Capacity-aware move verdicts: games need a clear field; practices share up
+  // to the field's practiceCapacity (scrimmages reserve it outright).
+  const moveStatus = (fid) => {
+    if (!moveTarget) return { kind:"open", label:"Open" };
+    const win = { fieldId: fid, date: moveTarget.date, time: moveTarget.time,
+                  endTime: moveTarget.endTime, excludeGameId: moveTarget.id };
+    const dur = moveTarget._type === "game" ? 90 : 60;
+    const hard = findFieldConflicts(win, scanGames, [], blocked, dur);
+    if (hard.some(c => c.startsWith("blocked"))) return { kind:"bad", label:"Blocked" };
+    if (hard.length) return { kind:"bad", label: hard[0] };
+    const pr = overlappingPractices(win, scanPractices, dur)
+      .filter(p => p.id !== moveTarget.id);
+    if (moveTarget._type === "game")
+      return pr.length
+        ? { kind:"bad", label:`${pr.length} practice${pr.length > 1 ? "s" : ""} there — move them first` }
+        : { kind:"open", label:"Open" };
+    const sc = pr.find(p => p.fullField);
+    if (sc) return { kind:"bad", label:`Reserved — scrimmage: ${sc.teamName || ""}` };
+    const cap = fields.find(f => f.id === fid)?.practiceCapacity ?? 2;
+    if (pr.length >= cap) return { kind:"bad", label:`Full (${pr.length}/${cap})` };
+    if (pr.length) return { kind:"share",
+      label:`Sharing (${pr.length + 1}/${cap}) — ${pr[0].teamName || "another team"}` };
+    return { kind:"open", label:"Open" };
+  };
   const doMove = async () => {
     const f = fields.find(ff => ff.id === moveField);
     if (!f || !moveTarget) return;
@@ -3029,8 +3049,7 @@ function ScheduleViewer({ games, practices = [], blocked = [], fields = [], team
                 maxHeight:300, overflowY:"auto" }}>
                 {fields.map(f => {
                   const current = f.id === moveTarget.fieldId;
-                  const clash = current ? [] : moveClash(f.id);
-                  const isBlocked = clash.some(c => c.startsWith("blocked"));
+                  const st = current ? { kind:"cur", label:"current" } : moveStatus(f.id);
                   const sel = moveField === f.id;
                   return (
                     <button key={f.id} disabled={current} onClick={() => setMoveField(f.id)}
@@ -3041,8 +3060,9 @@ function ScheduleViewer({ games, practices = [], blocked = [], fields = [], team
                         <span style={{ fontWeight:700, fontSize:13.5, color:C.text }}>{f.name}</span>
                         <span style={{ fontSize:11, color:C.muted }}>{f.location}</span>
                         <span style={{ marginLeft:"auto", fontSize:11.5, fontWeight:700,
-                          color: current ? C.muted : isBlocked ? C.danger : clash.length ? "#92400E" : "#166534" }}>
-                          {current ? "current" : isBlocked ? "Blocked" : clash.length ? clash[0] : "Open"}
+                          color: st.kind === "cur" ? C.muted : st.kind === "bad" ? C.danger
+                               : st.kind === "share" ? "#92400E" : "#166534" }}>
+                          {st.label}
                         </span>
                       </div>
                     </button>
@@ -3050,11 +3070,18 @@ function ScheduleViewer({ games, practices = [], blocked = [], fields = [], team
                 })}
               </div>
             </div>
-            {moveField && moveClash(moveField).length > 0 && (
+            {moveField && moveStatus(moveField).kind === "share" && (
               <div style={{ padding:"8px 12px", background:"#FFF8E6", border:"1px solid #F5C97B",
                 borderRadius:8, fontSize:12, color:"#92400E" }}>
-                Heads up — that field isn't clear at this time. Moving anyway is allowed; the
-                conflict panel above shows what's there.
+                Half-field share — {moveStatus(moveField).label}. Fine for practices; both teams
+                see each other on the schedule.
+              </div>
+            )}
+            {moveField && moveStatus(moveField).kind === "bad" && (
+              <div style={{ padding:"8px 12px", background:"#FEE2E2", border:"1px solid #FCA5A5",
+                borderRadius:8, fontSize:12, color:C.danger }}>
+                {moveStatus(moveField).label} — moving anyway is allowed, but this one's a real
+                conflict, not a share.
               </div>
             )}
             <div style={{ display:"flex", gap:10 }}>
