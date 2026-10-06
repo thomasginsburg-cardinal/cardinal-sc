@@ -2290,7 +2290,7 @@ function ScheduleViewer({ games, practices = [], blocked = [], fields = [], team
     const cap = fields.find(f => f.id === fid)?.practiceCapacity ?? 2;
     if (pr.length >= cap) return { kind:"bad", label:`Full (${pr.length}/${cap})` };
     if (pr.length) return { kind:"share",
-      label:`Sharing (${pr.length + 1}/${cap}) — ${pr[0].teamName || "another team"}` };
+      label:`${pr[0].teamName || "Another team"} there (${pr.length}/${cap}) — room to share` };
     return { kind:"open", label:"Open" };
   };
   const doMove = async () => {
@@ -3073,8 +3073,9 @@ function ScheduleViewer({ games, practices = [], blocked = [], fields = [], team
             {moveField && moveStatus(moveField).kind === "share" && (
               <div style={{ padding:"8px 12px", background:"#FFF8E6", border:"1px solid #F5C97B",
                 borderRadius:8, fontSize:12, color:"#92400E" }}>
-                Half-field share — {moveStatus(moveField).label}. Fine for practices; both teams
-                see each other on the schedule.
+                Half-field share — {moveStatus(moveField).label}; moving here makes it full
+                ({(fields.find(f => f.id === moveField)?.practiceCapacity ?? 2)}/{(fields.find(f => f.id === moveField)?.practiceCapacity ?? 2)}).
+                Fine for practices; both teams see each other on the schedule.
               </div>
             )}
             {moveField && moveStatus(moveField).kind === "bad" && (
@@ -4808,7 +4809,7 @@ function FieldRequestForm({ fields, blocked, games, practices = [], requests, te
             return (
               <option key={f.id} value={f.id} disabled={s === "blocked" || s === "busy" || s === "full"}>
                 {f.name} · {f.location}{s==="blocked" ? " — Blocked" : s==="busy" ? " — Booked"
-                  : s==="full" ? " — Full" : s==="share" ? ` — Sharing (${pracsFor(f.id).length}/${fields.find(x=>x.id===f.id)?.practiceCapacity ?? 2})` : ""}
+                  : s==="full" ? " — Full" : s==="share" ? ` — ${pracsFor(f.id).length}/${fields.find(x=>x.id===f.id)?.practiceCapacity ?? 2} used, room to share` : ""}
               </option>
             );
           })}
@@ -6355,7 +6356,7 @@ function SchedulerRequests({ requests, fields, games, practices, blocked = [], a
                           );
                           if (sh.length) return (
                             <div style={{ fontSize:11.5, color:"#92400E", fontWeight:700, marginTop:3 }}>
-                              ◐ Shares field ({sh.length + 1}/{cap}) with {sh[0].teamName || "another team"}
+                              ◐ Would share with {sh[0].teamName || "another team"} — {sh.length}/{cap} used now, {sh.length + 1}/{cap} after approval
                             </div>
                           );
                           return (
@@ -6453,7 +6454,7 @@ function ReviewModal({ req, fields, games = [], practices = [], blocked = [], on
     const capF = fields.find(f => f.id === fid)?.practiceCapacity ?? 2;
     const n = overlappingPractices(w, practices, 60).length;
     if (n >= capF) return { s:"full", txt:" — Full" };
-    if (n > 0) return { s:"share", txt:` — Sharing (${n}/${capF})` };
+    if (n > 0) return { s:"share", txt:` — ${n}/${capF} used, room to share` };
     return { s:"open", txt:" — Open" };
   };
 
@@ -6506,7 +6507,7 @@ function ReviewModal({ req, fields, games = [], practices = [], blocked = [], on
         {reqHard.length === 0 && reqShare.length > 0 && reqShare.length < reqCap && (
           <div style={{ padding:"9px 12px", background:"#FFF8E6", border:"1px solid #F5C97B",
             borderRadius:8, fontSize:12.5, fontWeight:700, color:"#92400E" }}>
-            ◐ Approving shares the field ({reqShare.length + 1}/{reqCap}) with {reqShare[0].teamName || "another team"}
+            ◐ {reqShare.length}/{reqCap} used now — approving shares with {reqShare[0].teamName || "another team"} and makes it {reqShare.length + 1}/{reqCap}
           </div>
         )}
         <Label>DECISION</Label>
